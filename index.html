@@ -24102,7 +24102,7 @@ fbAuth.onAuthStateChanged(async (user) => {
 $ErrorActionPreference = 'Stop'
 $Port = 39217
 $AllowedOrigin = '__ALLOWED_ORIGIN__'
-$Version = '69'
+$Version = '70'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -25025,6 +25025,15 @@ function Handle-ProfitLedgerWrite($body){
           default {
             $sv = if($null -eq $v){ '' } else { [string]$v }
             if($sv -eq ''){ Invoke-Retry { [void]$cell.ClearContents() } | Out-Null }
+            elseif($sv -eq '#N/A'){
+              # 필증일자(F) 자리의 "#N/A"는 글자가 아니라 엑셀 오류값으로 넣는다 — 출력 시트의 IFNA(..., "추후 발행 예정")는
+              # 오류값만 알아보고, 글자 "#N/A"는 그대로 #N/A로 찍혔다(진흥전기 내역서 F3).
+              # 기존 행에 날짜 등 다른 값이 적혀 있으면 덮어쓰지 않는다(새 행은 위 행을 복사해 만들었으니 항상 넣는다).
+              $cur = $null; try { $cur = $cell.Value2 } catch {}
+              $isErr = ($cur -is [int])
+              $blankOrNa = ($null -eq $cur) -or ([string]$cur).Trim() -eq '' -or ([string]$cur).Trim() -eq '#N/A'
+              if($isNew -or (-not $isErr -and $blankOrNa)){ Invoke-Retry { $cell.Formula = '#N/A' } | Out-Null }
+            }
             else {
               if($sv -match '^[=+\-@#]' -or $sv -match '^0\d+$'){ $sv = "'" + $sv }
               Set-CellValue $cell $sv
