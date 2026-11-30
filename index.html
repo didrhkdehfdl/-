@@ -916,7 +916,7 @@ function moduleDepositAttached(m){
 }
 // 모듈 장수가 기준 묶음(기준 용량 ÷ 모듈 W, 예: 640W 5장=3.2kW)으로 나누어떨어지지 않으면
 // "기준 입금가 × 묶음 수 + 남는 장수 × 모듈 1장 판매금액(모듈 단가 관리의 자재 판매단가 × W)"으로 잡는다.
-// 예: 현대640 12장 = 10장 입금가 580만원 + 2장 몫 → 엑셀에는 =5800000+(2장 금액).
+// 예: 현대640 12장 = 10장 입금가 580만원 + 2장 몫 → 엑셀에는 =5800000+640*245*2.
 // 나누어떨어지거나 한 묶음도 안 되면 null(예전처럼 용량 비례).
 function moduleDepositSplit(m, basePrice, capacityKw, qty){
   const watt = Number(m && m.watt) || 0;
@@ -934,7 +934,8 @@ function moduleDepositSplit(m, basePrice, capacityKw, qty){
   const unit = Math.round((Number(m.materialSellPerWatt) || 0) * watt);
   if(!unit) return null;
   const base = Math.round(basePrice * bundles), extra = unit * rem;
-  return { base, extra, total: base + extra, bundles, rem, unit, perBundle, formula: `${base}+${extra}` };
+  // 엑셀 수식은 남는 장수 몫을 "W*와트당 판매단가*장수"로 적는다(예: =5800000+640*245*2).
+  return { base, extra, total: base + extra, bundles, rem, unit, perBundle, formula: `${base}+${watt}*${Number(m.materialSellPerWatt)||0}*${rem}` };
 }
 function wonOrManwon(n){ return n % 10000 === 0 ? `${n/10000}만원` : `${Number(n).toLocaleString('ko-KR')}원`; }
 // capacityKw를 넘기지 않으면 지금까지와 똑같이 기준 단가표 문구(3kw 기준)를
@@ -21630,7 +21631,7 @@ async function writeImportOverridesToExcel(opts){
         // 회사 입금가가 "기준 묶음 + 남는 장수" 계산값과 같으면 엑셀에는 =5800000+313600 같은 수식으로 쓴다.
         if(f === 'companyPrice' && Number(v)){
           const fx = computePerfCompanyPriceFormula(r);
-          if(fx && fx.split('+').reduce((s,x)=>s+Number(x),0) === Math.abs(Number(v))) values[f] = { col: cols[f], type:'formula', value: fx, orig: v };
+          if(fx && computePerfCompanyPrice(r) === Math.abs(Number(v))) values[f] = { col: cols[f], type:'formula', value: fx, orig: v };
         }
       });
       if(!Object.keys(values).length) return;
