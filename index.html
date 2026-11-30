@@ -21627,6 +21627,11 @@ async function writeImportOverridesToExcel(opts){
         if(!cols[f]) return;
         const v = r.caseOverrides[f];
         values[f] = { col: cols[f], type: IMPORT_WRITE_TYPES[f] || 'text', value: v==null ? '' : v };
+        // 회사 입금가가 "기준 묶음 + 남는 장수" 계산값과 같으면 엑셀에는 =5800000+313600 같은 수식으로 쓴다.
+        if(f === 'companyPrice' && Number(v)){
+          const fx = computePerfCompanyPriceFormula(r);
+          if(fx && fx.split('+').reduce((s,x)=>s+Number(x),0) === Math.abs(Number(v))) values[f] = { col: cols[f], type:'formula', value: fx, orig: v };
+        }
       });
       if(!Object.keys(values).length) return;
       const [customerKey, fileDate] = String(r.fileKey || '').split('|');
@@ -21642,7 +21647,7 @@ async function writeImportOverridesToExcel(opts){
       const item = items.find(i=>i.id===r.id);
       // 쓰는 사이 또 고친 칸(값이 달라진 칸)은 다음에 다시 쓰도록 남겨 둔다.
       Object.keys(item.values).forEach(f=>{
-        const sent = item.values[f].value, now = r.caseOverrides[f];
+        const sent = ('orig' in item.values[f]) ? item.values[f].orig : item.values[f].value, now = r.caseOverrides[f];
         if(JSON.stringify(now==null?'':now) === JSON.stringify(sent)) delete r.caseOverrides[f];
       });
       // 고객명·시공일자 자체를 파일에 썼으면, 다음에 불러올 때 짝을 찾는 열쇠도 새 값으로 바꾼다.
