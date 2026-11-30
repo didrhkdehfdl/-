@@ -20707,14 +20707,22 @@ function computePerfCompanyPrice(row){
   return Math.round(basePrice * (capacityKw / baseKw));
 }
 // 실적리스트 엑셀의 회사 입금가 칸에 쓸 수식 — 기준 묶음으로 나누어떨어지지 않는 건만("5800000+313600"), 아니면 ''.
-function computePerfCompanyPriceFormula(row){
+// price를 주면 그 금액에 맞는 수식을 만든다 — 장당 단가를 바꿔 넣은 건(예: 6,145,600 = 5,800,000 + 640×270×2)도
+// 와트당 단가가 딱 떨어지면(소수 첫째 자리까지) =5800000+640*270*2로 쓰고, 안 맞으면 ''(숫자 그대로).
+function computePerfCompanyPriceFormula(row, price){
   const m = moduleMaster.find(x=>x.modelCode===row.moduleModel);
   if(!m) return '';
   const isAttached = /부착형/.test(row.structureType||'');
   const basePrice = isAttached ? moduleDepositAttached(m) : (Number(m.depositSlab)||0);
   const capacityKw = Number(row.capacityKw) || parseFloat(row.capacity) || 0;
   const split = capacityKw ? moduleDepositSplit(m, basePrice, capacityKw, row.moduleQty) : null;
-  return split ? split.formula : '';
+  if(!split) return '';
+  const p = Math.abs(Number(price)||0);
+  if(!p || p === split.total) return split.formula;
+  const watt = Number(m.watt)||0;
+  const perWatt = (p - split.base) / (watt * split.rem);
+  if(!(perWatt > 0) || Math.abs(perWatt*10 - Math.round(perWatt*10)) > 1e-6) return '';
+  return `${split.base}+${watt}*${Math.round(perWatt*10)/10}*${split.rem}`;
 }
 // Maps each 실적리스트 module name to its matching index in MODULE_NOTE_OPTIONS
 // (via PERF_MODULE_TO_NOTE_INDEX, derived from moduleMaster), so the 비고's
@@ -21632,8 +21640,8 @@ async function writeImportOverridesToExcel(opts){
         values[f] = { col: cols[f], type: IMPORT_WRITE_TYPES[f] || 'text', value: v==null ? '' : v };
         // 회사 입금가가 "기준 묶음 + 남는 장수" 계산값과 같으면 엑셀에는 =5800000+313600 같은 수식으로 쓴다.
         if(f === 'companyPrice' && Number(v)){
-          const fx = computePerfCompanyPriceFormula(r);
-          if(fx && computePerfCompanyPrice(r) === Math.abs(Number(v))) values[f] = { col: cols[f], type:'formula', value: fx, orig: v };
+          const fx = computePerfCompanyPriceFormula(r, v);
+          if(fx) values[f] = { col: cols[f], type:'formula', value: fx, orig: v };
         }
       });
       if(!Object.keys(values).length) return;
