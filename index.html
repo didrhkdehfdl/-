@@ -20791,25 +20791,6 @@ function applyPerfAutoExtra(row){
   row.extraAutoTotal = auto ? auto.total : 0;
   return changed;
 }
-// 실적리스트 엑셀의 회사 입금가 칸에 쓸 수식 — 기준 묶음으로 나누어떨어지지 않는 건만("5800000+313600"), 아니면 ''.
-// price를 주면 그 금액에 맞는 수식을 만든다 — 장당 단가를 바꿔 넣은 건(예: 6,145,600 = 5,800,000 + 640×270×2)도
-// 와트당 단가가 딱 떨어지면(소수 첫째 자리까지) =5800000+640*270*2로 쓰고, 안 맞으면 ''(숫자 그대로).
-function computePerfCompanyPriceFormula(row, price){
-  const m = moduleMaster.find(x=>x.modelCode===row.moduleModel);
-  if(!m) return '';
-  const isAttached = /부착형/.test(row.structureType||'');
-  const basePrice = isAttached ? moduleDepositAttached(m) : (Number(m.depositSlab)||0);
-  const capacityKw = Number(row.capacityKw) || parseFloat(row.capacity) || 0;
-  const split = capacityKw ? moduleDepositSplit(m, basePrice, capacityKw, row.moduleQty) : null;
-  if(!split) return '';
-  const p = Math.abs(Number(price)||0);
-  if(!p || p === split.base) return '';   // 지금 규칙: 입금가는 기준 묶음 금액만(숫자 그대로) — 남는 장수 몫은 추가비로
-  if(p === split.total) return split.formula;
-  const watt = Number(m.watt)||0;
-  const perWatt = (p - split.base) / (watt * split.rem);
-  if(!(perWatt > 0) || Math.abs(perWatt*10 - Math.round(perWatt*10)) > 1e-6) return '';
-  return `${split.base}+${watt}*${Math.round(perWatt*10)/10}*${split.rem}`;
-}
 // Maps each 실적리스트 module name to its matching index in MODULE_NOTE_OPTIONS
 // (via PERF_MODULE_TO_NOTE_INDEX, derived from moduleMaster), so the 비고's
 // 입금가 line can show the correct readable label, not just the raw computed number.
