@@ -966,8 +966,9 @@ function moduleNoteLineWithPrice(m, mount, capacityKw, price){
   // 기준 묶음으로 나누어떨어지지 않는 장수면 "580만원 + 2장 313,600원"처럼 나눠 적는다(금액이 그 계산과 같을 때만).
   const basePrice = mount==='attached' ? moduleDepositAttached(m) : (Number(m.depositSlab)||0);
   const split = moduleDepositSplit(m, basePrice, kw);
-  const priceTxt = (split && split.total === Number(price))
-    ? `${wonOrManwon(split.base)} + ${split.rem}장 ${wonOrManwon(split.extra)}`
+  // 장당 단가를 바꿔 넣은 건(합계가 계산값과 달라도 기준 묶음 금액보다 크면)도 "기준 + 남는 장수 몫"으로 나눠 적는다.
+  const priceTxt = (split && Number(price) > split.base)
+    ? `${wonOrManwon(split.base)} + ${wonOrManwon(Number(price) - split.base)}`   // 영업비 정산 문구는 금액만(수식·장수 없이)
     : wonOrManwon(Number(price));
   return `${m.displayName}-${Number(kw)}kw(${mountTxt}${gradeTxt}): ${priceTxt}(VAT별도)`;
 }
