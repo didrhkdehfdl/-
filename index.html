@@ -967,6 +967,10 @@ function moduleNoteLineWithPrice(m, mount, capacityKw, price){
   const basePrice = mount==='attached' ? moduleDepositAttached(m) : (Number(m.depositSlab)||0);
   const split = moduleDepositSplit(m, basePrice, kw);
   // 장당 단가를 바꿔 넣은 건(합계가 계산값과 달라도 기준 묶음 금액보다 크면)도 "기준 + 남는 장수 몫"으로 나눠 적는다.
+  // 입금가가 기준 묶음 금액뿐이면(남는 장수 몫은 추가비로 감) 문구의 kw도 기준 묶음 용량으로 적는다(7.68kw → 6.4kw: 580만원).
+  if(split && Number(price) === split.base){
+    return `${m.displayName}-${Math.round(split.bundles * (Number(m.baseKw)||3) * 1000)/1000}kw(${mountTxt}${gradeTxt}): ${wonOrManwon(split.base)}(VAT별도)`;
+  }
   const priceTxt = (split && Number(price) > split.base)
     ? `${wonOrManwon(split.base)} + ${wonOrManwon(Number(price) - split.base)}`   // 영업비 정산 문구는 금액만(수식·장수 없이)
     : wonOrManwon(Number(price));
@@ -20526,6 +20530,28 @@ function renderUploadMode(){
           markPending('companyPrice', priceInp && priceInp.closest('td'));
         }
       }
+      if(field === 'extra') delete row.extraAutoGroup;   // 추가비를 직접 고치면 그 숫자 그대로 쓴다
+      // 남는 모듈·추가 인버터·시공비 몫을 추가비·추가비내역에 (다시) 넣는다.
+      if(['moduleModel','structureType','moduleQty','inverterModel','inverterQty','capacity'].includes(field)){
+        const beforeExtra = row.extra, beforeNote = row.extraNote;
+        const ch = applyPerfAutoExtra(row);
+        if(ch.extra){
+          recordImportEdit(row, 'extra', beforeExtra, row.extra, 'list');
+          markImportRowFieldForced(row.id, 'extra');
+          const ei = tr.querySelector('[data-perf="extra"]');
+          if(ei) ei.value = row.extra ? Number(row.extra).toLocaleString('ko-KR') : '';
+          markPending('extra', ei && ei.closest('td'));
+        }
+        if(ch.extraNote){
+          recordImportEdit(row, 'extraNote', beforeNote, row.extraNote, 'list');
+          markImportRowFieldForced(row.id, 'extraNote');
+          const ni = tr.querySelector('[data-perf="extraNote"]');
+          if(ni) ni.value = row.extraNote;
+          markPending('extraNote', ni && ni.closest('td'));
+        }
+        // 추가비 숫자가 그대로여도 엑셀 수식(괄호 묶음)을 맞추도록 한 번 쓴다.
+        if(!ch.extra && (row.extraAutoGroup || ch.extraNote) && row.extra){ row.caseOverrides = { ...(row.caseOverrides||{}), extra: row.extra }; }
+      }
       debouncedSaveImportRows();
       debouncedSyncFromImportRows();
       debouncedWriteImportOverrides();
@@ -21004,6 +21030,13 @@ function wirePerfRowEvents(){
           const priceInp = tr.querySelector('[data-perf="companyPrice"]');
           if(priceInp) priceInp.value = price.toLocaleString('ko-KR');
         }
+      }
+      if(['moduleModel','structureType','moduleQty','inverterModel','inverterQty','capacity'].includes(field)){
+        const ch = applyPerfAutoExtra(row);
+        const ei = ch.extra && tr.querySelector('[data-perf="extra"]');
+        if(ei) ei.value = row.extra ? Number(row.extra).toLocaleString('ko-KR') : '';
+        const ni = ch.extraNote && tr.querySelector('[data-perf="extraNote"]');
+        if(ni) ni.value = row.extraNote;
       }
       debouncedSavePerfRows();
       debouncedSyncFromManualRows();
