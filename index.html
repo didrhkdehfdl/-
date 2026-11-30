@@ -21344,9 +21344,10 @@ function buildSalesRecordFromRow(row, defaultCorp){
     // 표준가 비교는 용량까지 반영한 금액으로 해야 한다 — 예전에는 3kw 기준가와
     // 비교해서, 6kw처럼 용량이 다른 건은 실제로 표준가인데도 "수동 협의가"로
     // 잘못 보고 입금가 문구를 아예 안 써주는 경우가 있었다.
-    const standardPrice = computePerfCompanyPrice(row);
-    const matchesStandard = !row.companyPrice || (!!standardPrice && Math.abs(Number(row.companyPrice)||0) === standardPrice);
-    if(matchesStandard) updateNoteModuleLineByIndex(rec, noteIdx);
+    // → 이제는 표준가와 달라도 항상 쓴다: 입금가 문구의 금액은 이 건에 실제로 잡힌 회사입금가를 그대로 쓰므로
+    //   (moduleNoteTextForRecord) 문구와 금액이 어긋나지 않는다. 표준가와 다를 때만 건너뛰었더니
+    //   단가를 바꿔 넣은 건(예: 김종백 640 12장 = 580만원 + 640*270*2)은 입금가 줄이 아예 빠졌다.
+    updateNoteModuleLineByIndex(rec, noteIdx);
   }
   if(row.extraNote){
     // 추가비내역 can itself span several lines (e.g. "전선추가비 5만원\n구조물 추가비 60만원") —
