@@ -953,7 +953,7 @@ function moduleNoteLine(m, mount, capacityKw){
     return `${m.displayName}-3kw(${mountTxt}${gradeTxt}): ${Math.round(basePrice/10000)}만원(VAT별도)`;
   }
   const split = moduleDepositSplit(m, basePrice, kw);
-  const price = split ? split.total : Math.round(basePrice * (kw / baseKw)); // computePerfCompanyPrice와 같은 규칙
+  const price = split ? split.base : Math.round(basePrice * (kw / baseKw)); // computePerfCompanyPrice와 같은 규칙
   return moduleNoteLineWithPrice(m, mount, kw, price);
 }
 // 용량과 금액을 그대로 받아 문구만 만든다.
@@ -1162,7 +1162,7 @@ function moduleDepositPriceForRecord(idx, rec){
   const baseKw = Number(src.module.baseKw) || 3;
   const kw = parseFloat(rec.capacity)||0;
   const split = kw ? moduleDepositSplit(src.module, base, kw) : null;
-  if(split) return split.total;
+  if(split) return split.base;   // 남는 장수 몫은 입금가가 아니라 추가비로(perfAutoExtra)
   return kw ? Math.round(base * (kw / baseKw)) : base;
 }
 // 이 건의 입금가 줄이 어느 모듈·시공형태 항목에서 나온 것인지 되짚는다.
@@ -20702,9 +20702,76 @@ function computePerfCompanyPrice(row){
   const baseKw = Number(m.baseKw) || 3;
   const capacityKw = Number(row.capacityKw) || parseFloat(row.capacity) || 0;
   if(!capacityKw) return basePrice; // 용량 정보가 없으면 기준가 그대로(기존 동작 유지)
+  // 기준 묶음으로 나누어떨어지지 않으면 입금가는 기준 묶음 금액만 — 남는 모듈·인버터·시공비는 추가비(perfAutoExtra)로 간다.
   const split = moduleDepositSplit(m, basePrice, capacityKw, row.moduleQty);
-  if(split) return split.total;
+  if(split) return split.base;
   return Math.round(basePrice * (capacityKw / baseKw));
+}
+// ---- 입금가에 넣지 않고 추가비로 넣는 몫(사용자 규칙, 2026-11-30) ----
+//  - 기준 묶음(예: 640W 5장=3.2kW, 500W 6장=3kW)을 넘는 남는 모듈: W × 와트당 판매단가 × 장수
+//  - 인버터: 기준 묶음 1개(3kW급)당 1대가 기본 — 넘는 대수 × 인버터 판매단가(인버터 단가 관리)
+//  - 시공비: 용량 차이(kW) × 200,000 + 안전이행비 차이(3kW급 7만원, 4kW 이상 15만원)
+// 엑셀 추가비 칸에는 자동 몫을 괄호로 묶어 붙인다: =500000+480000+(640*270*2+320000+1.28*200000)
+// 추가비내역에는 한 줄씩 적는다(아래 AUTO_EXTRA_NOTE_RE 모양) — 다시 계산할 때 이 줄들의 금액만큼 빼고 새로 넣는다.
+const AUTO_EXTRA_NOTE_RE = /^(모듈 \d+장 추가|인버터 .+ \d+대 추가|시공비 추가\([\d.]+kw\)|안전이행비 차이) (-?[\d,]+)원$/;
+function safetyFeeForKw(kw){ return kw >= 4 ? 150000 : 70000; }
+function perfAutoExtra(row){
+  const m = moduleMaster.find(x=>x.modelCode===row.moduleModel);
+  if(!m) return null;
+  const capacityKw = Number(row.capacityKw) || parseFloat(row.capacity) || 0;
+  const watt = Number(m.watt)||0, baseKw = Number(m.baseKw)||3;
+  if(!watt || !capacityKw) return null;
+  const perBundle = Math.round(baseKw * 1000 / watt);
+  if(perBundle < 1 || Math.abs(perBundle * watt - baseKw * 1000) > 1) return null;
+  let n = Math.round(Number(row.moduleQty)||0);
+  if(!n){ const est = capacityKw * 1000 / watt; if(Math.abs(est - Math.round(est)) < 0.01) n = Math.round(est); }
+  if(!n || Math.abs(n * watt / 1000 - capacityKw) > 0.05) return null;
+  const bundles = Math.floor(n / perBundle), rem = n % perBundle;
+  if(!bundles) return null;
+  const r3 = x => Math.round(x * 1000) / 1000;
+  const won = x => `${Number(x).toLocaleString('ko-KR')}원`;
+  const parts = [], notes = []; let total = 0;
+  if(rem){
+    const pw = Number(m.materialSellPerWatt)||0;
+    if(pw){ const amt = Math.round(watt * pw * rem); parts.push(`${watt}*${pw}*${rem}`); notes.push(`모듈 ${rem}장 추가 ${won(amt)}`); total += amt; }
+  }
+  const invQty = Math.round(Number(row.inverterQty)||0);
+  if(row.inverterModel && invQty > bundles){
+    const ip = inverterPriceFor(row.inverterModel);
+    const sell = ip ? Number(ip.sell)||0 : 0;
+    if(sell){ const k = invQty - bundles; parts.push(k > 1 ? `${sell}*${k}` : String(sell)); notes.push(`인버터 ${row.inverterModel} ${k}대 추가 ${won(sell*k)}`); total += sell * k; }
+  }
+  if(rem){
+    const bundleKw = r3(bundles * baseKw), kw = r3(n * watt / 1000), dKw = r3(kw - bundleKw);
+    const c = Math.round(dKw * 200000);
+    if(c){ parts.push(`${dKw}*200000`); notes.push(`시공비 추가(${dKw}kw) ${won(c)}`); total += c; }
+    const s = safetyFeeForKw(kw) - safetyFeeForKw(bundleKw);
+    if(s){ parts.push(String(s)); notes.push(`안전이행비 차이 ${won(s)}`); total += s; }
+  }
+  if(!parts.length) return null;
+  return { total, group: parts.join('+'), notes };
+}
+// 추가비내역에 이미 적힌 자동 줄들의 금액 합(다시 계산할 때 빼야 할 몫)과 나머지(사람이 적은) 줄.
+function splitAutoExtraNote(note){
+  let prevTotal = 0; const kept = [];
+  String(note||'').split('\n').forEach(l=>{
+    const mm = l.trim().match(AUTO_EXTRA_NOTE_RE);
+    if(mm) prevTotal += Number(mm[2].replace(/,/g,''))||0;
+    else if(l.trim()) kept.push(l);
+  });
+  return { prevTotal, kept };
+}
+// 실적리스트 행의 추가비·추가비내역에 자동 몫을 (다시) 넣는다. 사람이 넣은 추가비·문구는 그대로 둔다.
+function applyPerfAutoExtra(row){
+  const auto = perfAutoExtra(row);
+  const { prevTotal, kept } = splitAutoExtraNote(row.extraNote);
+  const manual = Math.max(0, Math.abs(Number(row.extra)||0) - prevTotal);
+  const newExtra = manual + (auto ? auto.total : 0);
+  const newNote = kept.concat(auto ? auto.notes : []).join('\n');
+  const changed = { extra: newExtra !== Math.abs(Number(row.extra)||0), extraNote: newNote !== String(row.extraNote||'') };
+  row.extra = newExtra; row.extraNote = newNote;
+  row.extraAutoGroup = auto ? auto.group : '';
+  return changed;
 }
 // 실적리스트 엑셀의 회사 입금가 칸에 쓸 수식 — 기준 묶음으로 나누어떨어지지 않는 건만("5800000+313600"), 아니면 ''.
 // price를 주면 그 금액에 맞는 수식을 만든다 — 장당 단가를 바꿔 넣은 건(예: 6,145,600 = 5,800,000 + 640×270×2)도
@@ -20718,7 +20785,8 @@ function computePerfCompanyPriceFormula(row, price){
   const split = capacityKw ? moduleDepositSplit(m, basePrice, capacityKw, row.moduleQty) : null;
   if(!split) return '';
   const p = Math.abs(Number(price)||0);
-  if(!p || p === split.total) return split.formula;
+  if(!p || p === split.base) return '';   // 지금 규칙: 입금가는 기준 묶음 금액만(숫자 그대로) — 남는 장수 몫은 추가비로
+  if(p === split.total) return split.formula;
   const watt = Number(m.watt)||0;
   const perWatt = (p - split.base) / (watt * split.rem);
   if(!(perWatt > 0) || Math.abs(perWatt*10 - Math.round(perWatt*10)) > 1e-6) return '';
