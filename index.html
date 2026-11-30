@@ -963,17 +963,8 @@ function moduleNoteLineWithPrice(m, mount, capacityKw, price){
   const kw = Number(capacityKw) || Number(m.baseKw) || 3;
   // 만원 단위로 딱 떨어질 때만 "N만원"으로 적는다 — 반올림하면 실제 회사입금가와
   // 다른 금액을 적게 되는 경우(예: 3.2kw 기준 모듈을 4kw로 쓰면 362.5만원)가 있다.
-  // 기준 묶음으로 나누어떨어지지 않는 장수면 "580만원 + 2장 313,600원"처럼 나눠 적는다(금액이 그 계산과 같을 때만).
-  const basePrice = mount==='attached' ? moduleDepositAttached(m) : (Number(m.depositSlab)||0);
-  const split = moduleDepositSplit(m, basePrice, kw);
-  // 장당 단가를 바꿔 넣은 건(합계가 계산값과 달라도 기준 묶음 금액보다 크면)도 "기준 + 남는 장수 몫"으로 나눠 적는다.
-  // 입금가가 기준 묶음 금액뿐이면(남는 장수 몫은 추가비로 감) 문구의 kw도 기준 묶음 용량으로 적는다(7.68kw → 6.4kw: 580만원).
-  if(split && Number(price) === split.base){
-    return `${m.displayName}-${Math.round(split.bundles * (Number(m.baseKw)||3) * 1000)/1000}kw(${mountTxt}${gradeTxt}): ${wonOrManwon(split.base)}(VAT별도)`;
-  }
-  const priceTxt = (split && Number(price) > split.base)
-    ? `${wonOrManwon(split.base)} + ${wonOrManwon(Number(price) - split.base)}`   // 영업비 정산 문구는 금액만(수식·장수 없이)
-    : wonOrManwon(Number(price));
+  // 입금가 문구는 예전 그대로 실제 회사입금가 한 금액만 적는다("+ 남는 몫"으로 나누지 않음 — 남는 모듈 등은 추가비 줄에 적힌다).
+  const priceTxt = wonOrManwon(Number(price));
   return `${m.displayName}-${Number(kw)}kw(${mountTxt}${gradeTxt}): ${priceTxt}(VAT별도)`;
 }
 let MODULE_NOTE_OPTIONS = [];
@@ -21750,11 +21741,6 @@ async function writeImportOverridesToExcel(opts){
         if(!cols[f]) return;
         const v = r.caseOverrides[f];
         values[f] = { col: cols[f], type: IMPORT_WRITE_TYPES[f] || 'text', value: v==null ? '' : v };
-        // 회사 입금가가 "기준 묶음 + 남는 장수" 계산값과 같으면 엑셀에는 =5800000+313600 같은 수식으로 쓴다.
-        if(f === 'companyPrice' && Number(v)){
-          const fx = computePerfCompanyPriceFormula(r, v);
-          if(fx) values[f] = { col: cols[f], type:'formula', value: fx, orig: v };
-        }
         // 추가비에 자동 몫(남는 모듈·인버터·시공비)이 있으면 엑셀 수식 끝의 괄호 묶음만 바꾼다 — 사람이 넣은 앞부분(=500000+480000)은 그대로.
         if(f === 'extra' && typeof r.extraAutoGroup === 'string' && excelHelperVersion >= 71){
           const total = Math.abs(Number(v)||0);
