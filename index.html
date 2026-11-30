@@ -914,6 +914,29 @@ function moduleDepositAttached(m){
   if(ov !== null && ov !== undefined && ov !== '') return Number(ov)||0;
   return (Number(m.depositSlab)||0) - 100000;
 }
+// 모듈 장수가 기준 묶음(기준 용량 ÷ 모듈 W, 예: 640W 5장=3.2kW)으로 나누어떨어지지 않으면
+// "기준 입금가 × 묶음 수 + 남는 장수 × 모듈 1장 판매금액(모듈 단가 관리의 자재 판매단가 × W)"으로 잡는다.
+// 예: 현대640 12장 = 10장 입금가 580만원 + 2장 몫 → 엑셀에는 =5800000+(2장 금액).
+// 나누어떨어지거나 한 묶음도 안 되면 null(예전처럼 용량 비례).
+function moduleDepositSplit(m, basePrice, capacityKw, qty){
+  const watt = Number(m && m.watt) || 0;
+  const baseKw = Number(m && m.baseKw) || 3;
+  if(!watt || !basePrice) return null;
+  const perBundle = Math.round(baseKw * 1000 / watt);
+  if(perBundle < 1 || Math.abs(perBundle * watt - baseKw * 1000) > 1) return null;
+  const kw = Number(capacityKw) || 0;
+  let n = Math.round(Number(qty) || 0);
+  if(!n && kw){ const est = kw * 1000 / watt; if(Math.abs(est - Math.round(est)) < 0.01) n = Math.round(est); }
+  if(!n) return null;
+  if(kw && Math.abs(n * watt / 1000 - kw) > 0.05) return null;   // 장수와 용량이 안 맞으면(모듈 섞임 등) 예전 방식
+  const bundles = Math.floor(n / perBundle), rem = n % perBundle;
+  if(!bundles || !rem) return null;
+  const unit = Math.round((Number(m.materialSellPerWatt) || 0) * watt);
+  if(!unit) return null;
+  const base = Math.round(basePrice * bundles), extra = unit * rem;
+  return { base, extra, total: base + extra, bundles, rem, unit, perBundle, formula: `${base}+${extra}` };
+}
+function wonOrManwon(n){ return n % 10000 === 0 ? `${n/10000}만원` : `${Number(n).toLocaleString('ko-KR')}원`; }
 // capacityKw를 넘기지 않으면 지금까지와 똑같이 기준 단가표 문구(3kw 기준)를
 // 만든다 — 화면 위쪽 "사용모듈별 입금가 설명" 체크목록이 이 문구를 그대로 쓴다.
 // 용량을 넘기면 그 용량에 맞춰 문구와 금액을 같이 키운다: 회사입금가는 이미
@@ -928,7 +951,8 @@ function moduleNoteLine(m, mount, capacityKw){
   if(!kw || kw === baseKw){
     return `${m.displayName}-3kw(${mountTxt}${gradeTxt}): ${Math.round(basePrice/10000)}만원(VAT별도)`;
   }
-  const price = Math.round(basePrice * (kw / baseKw)); // computePerfCompanyPrice와 같은 규칙
+  const split = moduleDepositSplit(m, basePrice, kw);
+  const price = split ? split.total : Math.round(basePrice * (kw / baseKw)); // computePerfCompanyPrice와 같은 규칙
   return moduleNoteLineWithPrice(m, mount, kw, price);
 }
 // 용량과 금액을 그대로 받아 문구만 만든다.
@@ -938,7 +962,12 @@ function moduleNoteLineWithPrice(m, mount, capacityKw, price){
   const kw = Number(capacityKw) || Number(m.baseKw) || 3;
   // 만원 단위로 딱 떨어질 때만 "N만원"으로 적는다 — 반올림하면 실제 회사입금가와
   // 다른 금액을 적게 되는 경우(예: 3.2kw 기준 모듈을 4kw로 쓰면 362.5만원)가 있다.
-  const priceTxt = price % 10000 === 0 ? `${price/10000}만원` : `${Number(price).toLocaleString('ko-KR')}원`;
+  // 기준 묶음으로 나누어떨어지지 않는 장수면 "580만원 + 2장 313,600원"처럼 나눠 적는다(금액이 그 계산과 같을 때만).
+  const basePrice = mount==='attached' ? moduleDepositAttached(m) : (Number(m.depositSlab)||0);
+  const split = moduleDepositSplit(m, basePrice, kw);
+  const priceTxt = (split && split.total === Number(price))
+    ? `${wonOrManwon(split.base)} + ${split.rem}장 ${wonOrManwon(split.extra)}`
+    : wonOrManwon(Number(price));
   return `${m.displayName}-${Number(kw)}kw(${mountTxt}${gradeTxt}): ${priceTxt}(VAT별도)`;
 }
 let MODULE_NOTE_OPTIONS = [];
@@ -1130,6 +1159,8 @@ function moduleDepositPriceForRecord(idx, rec){
   const base = src.mount==='attached' ? moduleDepositAttached(src.module) : (Number(src.module.depositSlab)||0);
   const baseKw = Number(src.module.baseKw) || 3;
   const kw = parseFloat(rec.capacity)||0;
+  const split = kw ? moduleDepositSplit(src.module, base, kw) : null;
+  if(split) return split.total;
   return kw ? Math.round(base * (kw / baseKw)) : base;
 }
 // 이 건의 입금가 줄이 어느 모듈·시공형태 항목에서 나온 것인지 되짚는다.
@@ -20669,7 +20700,19 @@ function computePerfCompanyPrice(row){
   const baseKw = Number(m.baseKw) || 3;
   const capacityKw = Number(row.capacityKw) || parseFloat(row.capacity) || 0;
   if(!capacityKw) return basePrice; // 용량 정보가 없으면 기준가 그대로(기존 동작 유지)
+  const split = moduleDepositSplit(m, basePrice, capacityKw, row.moduleQty);
+  if(split) return split.total;
   return Math.round(basePrice * (capacityKw / baseKw));
+}
+// 실적리스트 엑셀의 회사 입금가 칸에 쓸 수식 — 기준 묶음으로 나누어떨어지지 않는 건만("5800000+313600"), 아니면 ''.
+function computePerfCompanyPriceFormula(row){
+  const m = moduleMaster.find(x=>x.modelCode===row.moduleModel);
+  if(!m) return '';
+  const isAttached = /부착형/.test(row.structureType||'');
+  const basePrice = isAttached ? moduleDepositAttached(m) : (Number(m.depositSlab)||0);
+  const capacityKw = Number(row.capacityKw) || parseFloat(row.capacity) || 0;
+  const split = capacityKw ? moduleDepositSplit(m, basePrice, capacityKw, row.moduleQty) : null;
+  return split ? split.formula : '';
 }
 // Maps each 실적리스트 module name to its matching index in MODULE_NOTE_OPTIONS
 // (via PERF_MODULE_TO_NOTE_INDEX, derived from moduleMaster), so the 비고's
