@@ -20530,7 +20530,7 @@ function renderUploadMode(){
           markPending('companyPrice', priceInp && priceInp.closest('td'));
         }
       }
-      if(field === 'extra') delete row.extraAutoGroup;   // 추가비를 직접 고치면 그 숫자 그대로 쓴다
+      if(field === 'extra'){ delete row.extraAutoGroup; delete row.extraAutoTotal; }   // 추가비를 직접 고치면 그 숫자 그대로 쓴다
       // 남는 모듈·추가 인버터·시공비 몫을 추가비·추가비내역에 (다시) 넣는다.
       if(['moduleModel','structureType','moduleQty','inverterModel','inverterQty','capacity'].includes(field)){
         const beforeExtra = row.extra, beforeNote = row.extraNote;
@@ -20797,6 +20797,7 @@ function applyPerfAutoExtra(row){
   const changed = { extra: newExtra !== Math.abs(Number(row.extra)||0), extraNote: newNote !== String(row.extraNote||'') };
   row.extra = newExtra; row.extraNote = newNote;
   row.extraAutoGroup = auto ? auto.group : '';
+  row.extraAutoTotal = auto ? auto.total : 0;
   return changed;
 }
 // 실적리스트 엑셀의 회사 입금가 칸에 쓸 수식 — 기준 묶음으로 나누어떨어지지 않는 건만("5800000+313600"), 아니면 ''.
@@ -21743,6 +21744,11 @@ async function writeImportOverridesToExcel(opts){
         if(f === 'companyPrice' && Number(v)){
           const fx = computePerfCompanyPriceFormula(r, v);
           if(fx) values[f] = { col: cols[f], type:'formula', value: fx, orig: v };
+        }
+        // 추가비에 자동 몫(남는 모듈·인버터·시공비)이 있으면 엑셀 수식 끝의 괄호 묶음만 바꾼다 — 사람이 넣은 앞부분(=500000+480000)은 그대로.
+        if(f === 'extra' && typeof r.extraAutoGroup === 'string' && excelHelperVersion >= 71){
+          const total = Math.abs(Number(v)||0);
+          values[f] = { col: cols[f], type:'extraAuto', value: total, group: r.extraAutoGroup, manual: Math.max(0, total - (Number(r.extraAutoTotal)||0)), orig: v };
         }
       });
       if(!Object.keys(values).length) return;
