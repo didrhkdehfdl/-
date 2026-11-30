@@ -24271,7 +24271,7 @@ fbAuth.onAuthStateChanged(async (user) => {
 $ErrorActionPreference = 'Stop'
 $Port = 39217
 $AllowedOrigin = '__ALLOWED_ORIGIN__'
-$Version = '70'
+$Version = '71'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -24914,6 +24914,31 @@ function Handle-SagupWrite($body){
         if($null -eq $v -or [string]$v -eq ''){ Invoke-Retry { [void]$cell.ClearContents() } | Out-Null; continue }
         $t = [string]$spec.type
         if($t -eq 'formula'){ $fv = '=' + (([string]$v) -replace '^=',''); if([string]$cell.Formula -ne $fv){ Invoke-Retry { $cell.Formula = $fv } | Out-Null }; continue }
+        if($t -eq 'extraAuto'){
+          # 추가비: 사람이 넣은 앞부분(=500000+480000)은 두고, 끝의 자동 몫 괄호 묶음 "+(640*270*2+320000+1.28*200000)"만 바꾼다.
+          # 고친 결과가 앱이 계산한 합계와 다르면(앞부분에 예전 자동 몫이 숫자로 섞여 있던 경우 등) 사람 몫 숫자 + 괄호 묶음으로 쓴다.
+          $grp = [string]$spec.group
+          $total = 0.0; [void][double]::TryParse([string]$spec.value, [ref]$total)
+          $manual = 0.0; [void][double]::TryParse([string]$spec.manual, [ref]$manual)
+          $cur = [string]$cell.Formula
+          $stem = if($cur.StartsWith('=')){ $cur.Substring(1) } else { ($cur -replace ',','').Trim() }
+          $stem = [regex]::Replace($stem, '\+?\([^()]*\)\s*$', '').Trim()
+          if($stem -match '^[0.]*$'){ $stem = '' }
+          $build = { param($s) if($grp){ if($s){ "=$s+($grp)" } else { "=($grp)" } } elseif($s){ "=$s" } else { '' } }
+          $fv = & $build $stem
+          $ok = $false
+          if($fv){
+            Invoke-Retry { $cell.Formula = $fv } | Out-Null
+            try { $ok = [Math]::Abs([double]$cell.Value2 - $total) -lt 0.5 } catch {}
+          }
+          if(-not $ok){
+            $ms = if($manual -gt 0){ [string][long][Math]::Round($manual) } else { '' }
+            $fv2 = & $build $ms
+            if($fv2){ Invoke-Retry { $cell.Formula = $fv2 } | Out-Null } else { Invoke-Retry { [void]$cell.ClearContents() } | Out-Null }
+            Log "추가비 수식 앞부분이 합계와 맞지 않아 다시 씀: [$cur] → [$fv2]"
+          }
+          continue
+        }
         if($t -eq 'date'){
           $d = [datetime]::MinValue
           # 날짜 칸이 원래 날짜 값이면 날짜로, 글자(여러 날짜를 줄바꿈으로 적은 칸 등)면 글자로 쓴다.
