@@ -10795,12 +10795,47 @@ function cardNumbersOf(card){
   const list = (card.numberHistory||[]).map(h=>h.cardNumber).concat([card.cardNumber]).filter(Boolean);
   return [...new Set(list)];
 }
+// month: 월 탭 이름("12 월"), 월 숫자(12), "YYYY-MM"·"YYYY-MM-DD" 모두 받는다.
+function cardMonthNumOf(month){
+  if(typeof month === 'number') return month;
+  const s = String(month||'');
+  if(/^\d{4}-\d{2}/.test(s)) return Number(s.slice(5,7));
+  return monthNumFromLabel(s);
+}
+// 그 달이 몇 년 몇 월인지("YYYY-MM"). 날짜가 오면 그 날짜, 월 탭이면 그 탭에 적힌 날짜의 연도,
+// 그것도 없으면 올해(아직 안 온 달이면 지난해) — 해가 바뀐 뒤 1월 탭이 작년 번호로 돌아가지 않게 쓴다.
+function corpCardYmOf(card, month){
+  const num = cardMonthNumOf(month);
+  if(!num) return '';
+  const mm = String(num).padStart(2,'0');
+  const s = typeof month === 'string' ? month : '';
+  if(/^\d{4}-\d{2}/.test(s)) return s.slice(0,7);
+  if(s && card){
+    const rows = (corpCardState.rowsByCard[card.id]||{})[s] || [];
+    const d = rows.map(r=>String(r && r.date || '')).find(x=>/^\d{4}-\d{2}-\d{2}$/.test(x));
+    if(d) return `${d.slice(0,4)}-${mm}`;
+  }
+  const now = new Date();
+  return `${now.getFullYear() - (num > now.getMonth()+1 ? 1 : 0)}-${mm}`;
+}
+// 번호 이력의 시작 연·월. 연도(fromYm)가 없는 예전 이력은 1월이면 처음부터, 그 밖은 2026년(이 기능을 만든 해)으로 본다.
+function cardHistYm(h){
+  if(h && h.fromYm) return h.fromYm;
+  const m = Number(h && h.fromMonth) || 1;
+  return m <= 1 ? '0000-01' : `2026-${String(m).padStart(2,'0')}`;
+}
 function cardNumberForMonth(card, month){
   if(!card) return '';
   const hist = card.numberHistory;
   if(!hist || !hist.length) return card.cardNumber;
-  const num = typeof month === 'number' ? month : monthNumFromLabel(month);
+  const num = cardMonthNumOf(month);
   if(!num) return card.cardNumber;
+  if(hist.some(h=>h && h.fromYm)){
+    // 연도까지 적힌 이력 — 그 달의 연·월로 비교한다(2026-12부터 새 번호면 2027-01도 새 번호).
+    const ym = corpCardYmOf(card, month);
+    const hit = hist.slice().sort((a,b)=>cardHistYm(a) < cardHistYm(b) ? -1 : cardHistYm(a) > cardHistYm(b) ? 1 : 0).filter(h=>cardHistYm(h) <= ym).pop();
+    return (hit && hit.cardNumber) || card.cardNumber;
+  }
   const hit = hist.slice().sort((a,b)=>a.fromMonth-b.fromMonth).filter(h=>h.fromMonth <= num).pop();
   return (hit && hit.cardNumber) || card.cardNumber;
 }
@@ -13998,20 +14033,27 @@ const CORP_CARD_REISSUE_202612 = [
   ['6250-0307-9510-0966', '6250-0333-7228-1951'],
 ];
 const CORP_CARD_REISSUE_FROM_MONTH = 12;
+const CORP_CARD_REISSUE_FROM_YM = '2026-12';
 const digitsOf = v => String(v||'').replace(/\D/g,'');
 function migrateCorpCardReissue202612(){
   let changed = 0;
   const cards = corpCardState.cards.filter(c=>!isPrestigeCard(c));
   CORP_CARD_REISSUE_202612.forEach(([oldNo, newNo])=>{
     const od = digitsOf(oldNo), nd = digitsOf(newNo);
-    if(cards.some(c=>digitsOf(c.cardNumber) === nd)) return;   // 이미 새 번호
+    const done = cards.find(c=>digitsOf(c.cardNumber) === nd);
+    if(done){
+      // 이미 새 번호 — 연도 없이 넣었던 이력(fromMonth 12)에 연도를 채운다.
+      const h = (done.numberHistory||[]).find(x=>x && digitsOf(x.cardNumber) === nd && !x.fromYm);
+      if(h){ h.fromYm = CORP_CARD_REISSUE_FROM_YM; changed++; }
+      return;
+    }
     let card = cards.find(c=>digitsOf(c.cardNumber) === od);
     if(!card){ const same = cards.filter(c=>digitsOf(c.cardNumber).slice(-4) === od.slice(-4)); if(same.length === 1) card = same[0]; }
     if(!card){ console.warn('번호를 바꿀 카드를 찾지 못함', od.slice(-4)); return; }
     const prev = card.cardNumber;
     let hist = (card.numberHistory && card.numberHistory.length) ? card.numberHistory.slice() : [{ fromMonth:1, cardNumber: prev }];
-    hist = hist.filter(h=>h.fromMonth < CORP_CARD_REISSUE_FROM_MONTH);
-    hist.push({ fromMonth: CORP_CARD_REISSUE_FROM_MONTH, cardNumber: newNo });
+    hist = hist.filter(h=>cardHistYm(h) < CORP_CARD_REISSUE_FROM_YM);
+    hist.push({ fromMonth: CORP_CARD_REISSUE_FROM_MONTH, fromYm: CORP_CARD_REISSUE_FROM_YM, cardNumber: newNo });
     card.numberHistory = hist;
     const oldLast4 = digitsOf(prev).slice(-4);
     if(!card.label || card.label === oldLast4) card.label = nd.slice(-4);
@@ -16174,7 +16216,7 @@ function buildCorpCardUsageDocPage(items, card){
         </td>
       </tr>
     </table>
-    <div style="font-size:16px; margin-bottom:8px;">카드No : ${escapeHtml(cardNumberForMonth(card, first && first.date ? Number(String(first.date).slice(5,7)) : '')||'')}</div>
+    <div style="font-size:16px; margin-bottom:8px;">카드No : ${escapeHtml(cardNumberForMonth(card, first && first.date ? String(first.date) : '')||'')}</div>
 
     <table style="border-collapse:collapse; width:100%; margin-bottom:0;">
       <tr>
@@ -17840,8 +17882,9 @@ async function renderCorpCardMainInner(){
       prevNumber = pd.match(/.{4}/g).join('-');
     }
     let hist = (card.numberHistory && card.numberHistory.length) ? card.numberHistory.slice() : [{ fromMonth:1, cardNumber: prevNumber }];
-    hist = hist.filter(h=>h.fromMonth < fromMonth);
-    hist.push({ fromMonth, cardNumber: formatted });
+    const fromYm = `${new Date().getFullYear()}-${String(fromMonth).padStart(2,'0')}`;   // 올해 그 달부터
+    hist = hist.filter(h=>cardHistYm(h) < fromYm);
+    hist.push({ fromMonth, fromYm, cardNumber: formatted });
     card.numberHistory = fromMonth === 1 ? [] : hist;
     if(!card.numberHistory.length) delete card.numberHistory;
     card.cardNumber = formatted;
@@ -19042,7 +19085,7 @@ function buildPrestigeUsageDocPage(items, card){
   const heads = uniq('headcount').map(n=>`${n}명`).join(', ');
   const carNo = uniq('carNo').join(', ') || last.carNo || '';
   const hipass = uniq('hipass').join(', ') || last.hipass || '';
-  const cardNo = cardNumberForMonth(card, first && first.date ? Number(String(first.date).slice(5,7)) : '') || card.cardNumber || '';
+  const cardNo = cardNumberForMonth(card, first && first.date ? String(first.date) : '') || card.cardNumber || '';
   // td 하나 — b: [위,오른쪽,아래,왼쪽] 선 굵기(0 없음, 1 가는 선, 2 굵은 선)
   const td = (html, o) => {
     o = o || {};
