@@ -13912,9 +13912,9 @@ const CORP_CARD_LIST_KEY = 'corp-card-list';
 // "개인불출카드"로 본다. "경기지사 법인카드 수불부" 표를 그대로 옮겨온
 // 최초 분류이고, 카드마다 나중에 화면의 종류 선택 칸으로 바꿀 수도 있다.
 const CORP_CARD_CATEGORY_LAST4 = {
-  shared: ['8992','9901','5967','4996','5979'],
-  safety: ['0966','0949','0931'],
-  supplies: ['5927'],
+  shared: ['8992','9901','5967','4996','5979','1995'],
+  safety: ['0966','0949','0931','1951'],
+  supplies: ['5927','2901'],
   office: ['0905'],
   offset: ['9916'],
 };
@@ -13980,7 +13980,68 @@ const CORP_CARD_ASSIGNED_NAMES = {
   '6250-0320-7757-4967': ['최지석'],
   '6250-0320-7753-5927': ['김호현'],
   '5585-0314-2730-9916': ['이수연'],
+  // 2026-12 재발급 새 번호(사용자는 그대로)
+  '6250-0333-7220-1975': ['김종식'],
+  '6250-0333-7223-1964': ['진재혁'],
+  '6250-0333-7222-1981': ['최지석'],
+  '6250-0333-7227-2901': ['김호현'],
 };
+// 2026-12-01부터 법인카드 6장이 새 번호로 재발급됐다(사용자는 그대로) — [예전 번호, 새 번호].
+// 카드 목록을 불러올 때 한 번 번호 이력(numberHistory: 1월부터 예전 번호, 12월부터 새 번호)을 넣는다.
+// 이미 새 번호로 된 카드는 건너뛰므로 여러 번·여러 PC에서 돌아도 같다.
+const CORP_CARD_REISSUE_202612 = [
+  ['6250-0320-7752-4996', '6250-0333-7226-1995'],
+  ['6250-0320-7757-4967', '6250-0333-7222-1981'],
+  ['6250-0307-9510-1956', '6250-0333-7220-1975'],
+  ['6250-0307-9510-0982', '6250-0333-7223-1964'],
+  ['6250-0320-7753-5927', '6250-0333-7227-2901'],
+  ['6250-0307-9510-0966', '6250-0333-7228-1951'],
+];
+const CORP_CARD_REISSUE_FROM_MONTH = 12;
+const digitsOf = v => String(v||'').replace(/\D/g,'');
+function migrateCorpCardReissue202612(){
+  let changed = 0;
+  const cards = corpCardState.cards.filter(c=>!isPrestigeCard(c));
+  CORP_CARD_REISSUE_202612.forEach(([oldNo, newNo])=>{
+    const od = digitsOf(oldNo), nd = digitsOf(newNo);
+    if(cards.some(c=>digitsOf(c.cardNumber) === nd)) return;   // 이미 새 번호
+    let card = cards.find(c=>digitsOf(c.cardNumber) === od);
+    if(!card){ const same = cards.filter(c=>digitsOf(c.cardNumber).slice(-4) === od.slice(-4)); if(same.length === 1) card = same[0]; }
+    if(!card){ console.warn('번호를 바꿀 카드를 찾지 못함', od.slice(-4)); return; }
+    const prev = card.cardNumber;
+    let hist = (card.numberHistory && card.numberHistory.length) ? card.numberHistory.slice() : [{ fromMonth:1, cardNumber: prev }];
+    hist = hist.filter(h=>h.fromMonth < CORP_CARD_REISSUE_FROM_MONTH);
+    hist.push({ fromMonth: CORP_CARD_REISSUE_FROM_MONTH, cardNumber: newNo });
+    card.numberHistory = hist;
+    const oldLast4 = digitsOf(prev).slice(-4);
+    if(!card.label || card.label === oldLast4) card.label = nd.slice(-4);
+    card.cardNumber = newNo;
+    changed++;
+  });
+  return changed;
+}
+// 이 PC에 연결해 둔 예전 카드 파일("2026년\(4996) 법인카드내역.xlsx")은 "이전" 폴더로 옮겼으므로, 같은 폴더의
+// 새 카드 파일("(1995) 법인카드내역.xlsx")로 연결을 바꾼다. 새 파일에는 새 번호로 쓰는 달(12월~)만 넣는다(link.cardNumber).
+function relinkCorpCardReissue202612(){
+  CORP_CARD_REISSUE_202612.forEach(([oldNo, newNo])=>{
+    const card = corpCardState.cards.find(c=>digitsOf(c.cardNumber) === digitsOf(newNo));
+    if(!card) return;
+    const key = corpCardLinkKey(card.id);
+    const link = getLinkedFile(key);
+    if(!link || !link.path) return;
+    const m = String(link.path).match(/^(.*[\\\/]법인카드[\\\/]2026년)[\\\/]\((\d{4})\) 법인카드내역\.xlsx$/);
+    if(!m || m[2] !== digitsOf(oldNo).slice(-4)) return;
+    const name = `(${digitsOf(newNo).slice(-4)}) 법인카드내역.xlsx`;
+    setLinkedFile(key, { ...link, path: `${m[1]}\\${name}`, name, cardNumber: newNo });
+  });
+}
+// 재발급된 카드에 새로 연결한 파일 이름에 그 카드의 번호(끝 4자리) 하나가 들어 있으면 그 번호 — 그 번호로 쓴 달만 그 파일에 넣는다.
+function corpCardFileNumberFromName(card, name){
+  if(!card || !(card.numberHistory && card.numberHistory.length)) return '';
+  const nm = String(name||'');
+  const hit = cardNumbersOf(card).filter(n=>nm.includes('(' + digitsOf(n).slice(-4) + ')'));
+  return hit.length === 1 ? hit[0] : '';
+}
 const CORP_CARD_COLUMNS = [
   ['date','날짜',100], ['dept','부서',90], ['name','성명',80], ['corp','법인',80],
   ['bizCategory','사업분류',90], ['project','프로젝트',90], ['plantName','발전소명',120],
@@ -14279,6 +14340,9 @@ async function ensureCorpCardLoadedInner(){
     });
     // 품위유지비 카드(7973)가 없으면 1956 카드 오른쪽에 넣는다(목록을 못 읽었을 때는 하지 않음).
     if(saved && !(lastLoadMeta[CORP_CARD_LIST_KEY] && lastLoadMeta[CORP_CARD_LIST_KEY].error) && ensurePrestigeCard()) categoryChanged = true;
+    // 2026-12 카드 재발급(6장) — 번호 이력 넣기, 이 PC의 파일 연결을 새 카드 파일로
+    if(saved && !(lastLoadMeta[CORP_CARD_LIST_KEY] && lastLoadMeta[CORP_CARD_LIST_KEY].error) && migrateCorpCardReissue202612()) categoryChanged = true;
+    try{ relinkCorpCardReissue202612(); }catch(e){ console.warn('새 카드 파일 연결 실패', e); }
     if(categoryChanged) await saveCorpCardList();
     const needsMonthFix = [];
     for(const card of corpCardState.cards){
@@ -18348,7 +18412,11 @@ function bindCorpCardLinkButtons(rerender){
     const card = cardOf(btn); if(!card) return;
     busy(btn, '파일 선택 창을 띄웠습니다…', async ()=>{
       const link = await pickLinkedFile(corpCardLinkKey(card.id), `${card.label||card.cardNumber} 카드 관리대장 엑셀 파일 선택`);
-      if(link) rerender();
+      if(link){
+        const no = corpCardFileNumberFromName(card, link.name);
+        if(no) setLinkedFile(corpCardLinkKey(card.id), { ...link, cardNumber: no });
+        rerender();
+      }
     });
   }));
   document.querySelectorAll('.cc-link-unlink').forEach(btn=>btn.addEventListener('click', ()=>{
@@ -18575,7 +18643,7 @@ function ensurePrestigeCard(){
   const cards = corpCardState.cards;
   if(!Array.isArray(cards) || !cards.length) return false;
   const last4 = c => String(c.cardNumber||'').replace(/\D/g,'').slice(-4);
-  const anchor = cards.findIndex(c=>last4(c) === PRESTIGE_AFTER_LAST4 || c.label === PRESTIGE_AFTER_LAST4);
+  const anchor = cards.findIndex(c=>cardNumbersOf(c).some(n=>String(n||'').replace(/\D/g,'').slice(-4) === PRESTIGE_AFTER_LAST4) || last4(c) === PRESTIGE_AFTER_LAST4 || c.label === PRESTIGE_AFTER_LAST4);
   if(anchor < 0 || cards.some(isPrestigeCard)) return false;
   cards.splice(anchor+1, 0, { id: PRESTIGE_CARD_ID, cardNumber: '****-****-****-'+PRESTIGE_LAST4, label: PRESTIGE_LAST4, category: 'personal', assignedTo: [PRESTIGE_DEFAULTS.name] });
   return true;
@@ -19079,12 +19147,12 @@ function corpCardHelperColumns(){
 function corpCardUsesReportPdf(card){
   const link = getLinkedFile(corpCardLinkKey(card.id));
   if(!link) return false;
-  if(link.reportPdf === undefined) return /1956$/.test(String(card.cardNumber||'').replace(/\D/g,''));
+  if(link.reportPdf === undefined) return cardNumbersOf(card).some(n=>/1956$/.test(String(n||'').replace(/\D/g,'')));
   return !!link.reportPdf;
 }
 // 1956 카드는 PDF로 낼 때 비고 내용을 업무내용 칸 아래 줄로 옮긴다(비고 칸은 비운다).
 function corpCardPdfRows(card, rows){
-  if(!/1956$/.test(String(card && card.cardNumber || '').replace(/\D/g,''))) return rows;
+  if(!cardNumbersOf(card).some(n=>/1956$/.test(String(n||'').replace(/\D/g,'')))) return rows;
   return rows.map(r=>{
     const note = String(r.note||'').trim();
     if(!note) return r;
@@ -19124,8 +19192,10 @@ async function saveCorpCardToLinkedFile(card){
     await refreshCorpCardRowsFromServer(card.id);
   }catch(e){ console.warn('최신 내역을 다시 읽지 못해 화면의 내역으로 저장합니다', e); }
   const rowsByMonth = corpCardState.rowsByCard[card.id] || {};
-  const monthsWithData = Object.keys(rowsByMonth).filter(m => (rowsByMonth[m]||[]).length>0);
-  if(!monthsWithData.length){ alert('입력된 내역이 없습니다.'); return; }
+  // 재발급 카드의 새 파일처럼 연결에 카드번호가 정해져 있으면 그 번호로 쓴 달만 넣는다(예전 번호 달은 이전 폴더의 예전 파일에 있음).
+  const fileNo = link.cardNumber ? digitsOf(link.cardNumber) : '';
+  const monthsWithData = Object.keys(rowsByMonth).filter(m => (rowsByMonth[m]||[]).length>0 && (!fileNo || digitsOf(cardNumberForMonth(card, m)) === fileNo));
+  if(!monthsWithData.length){ alert(fileNo ? `이 파일(카드번호 ${link.cardNumber})로 쓴 달의 내역이 아직 없습니다.\n예전 번호로 쓴 달은 "이전" 폴더의 예전 파일에 있습니다.` : '입력된 내역이 없습니다.'); return; }
   const { columns, toValues } = corpCardHelperColumns();
   const months = monthsWithData.map(name => ({ name, cardNumber: cardNumberForMonth(card, name), rows: rowsByMonth[name].map(toValues) }));
   const res = await excelHelperCall('/corpcard/write', { path: link.path, cardNumber: card.cardNumber, cardNumbers: cardNumbersOf(card), columns, months }, 5*60*1000);
