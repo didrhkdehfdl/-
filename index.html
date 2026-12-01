@@ -13812,14 +13812,14 @@ async function readOMPrevYear(force){
   }catch(e){ if(!(e && e.helperBusy)) console.warn('O&M 작년 시트 읽기 실패', e); return false; }
   finally{ omPrevYear.reading = false; }
 }
-// ①에서 같은 고객(이름 또는 연락처)이 접수일 앞뒤 45일 안의 다른 행에 매출·입금을 적어 둔 경우 — 같이 청구한 것으로 보고 따로 보여 준다.
+// ①에서 같은 고객(이름 또는 연락처)이 접수일 45일 전 ~ 120일 뒤(나중에 일괄 청구하는 경우가 있어 뒤쪽을 길게) 안의 다른 행에 매출·입금을 적어 둔 경우 — 같이 청구한 것으로 보고 따로 보여 준다.
 function omSameCustomerPaidRows(row){
   const nm = s => String(s||'').replace(/\(.*?\)|\s/g,'');
   const dg = s => String(s||'').replace(/\D/g,'');
   const name = nm(row.customer), phone = dg(row.phone);
   const day = s => { const t = Date.parse(String(s||'').slice(0,10)); return isNaN(t) ? null : t; };
   const base = day(row.receivedDate) ?? day(row.processedDate);
-  const near = r => { const d = day(r.receivedDate) ?? day(r.processedDate); return base == null || d == null || Math.abs(d - base) <= 45*86400000; };
+  const near = r => { const d = day(r.receivedDate) ?? day(r.processedDate); return base == null || d == null || (d - base >= -45*86400000 && d - base <= 120*86400000); };
   const same = r => (name.length >= 2 && nm(r.customer) === name) || (phone.length >= 10 && dg(r.phone) === phone);
   const paid = r => Number(r.amount) > 0 || Number(r.depositAmount) > 0;
   const cur = (omListState.rows||[]).filter(r => r !== row && r.id !== row.id && same(r) && near(r) && paid(r)).map(r => ({ ...r, sheetLabel:'' }));
@@ -13911,7 +13911,7 @@ function omCheckPanelHtml(){
         <thead><tr>${th('접수일자')}${th('처리일자')}${th('고객명')}${th('발전소명')}${th('세금계산서/현금영수증')}${th('입금액')}${th('')}</tr></thead>
         <tbody>${noAmt.map(r=>`<tr style="border-top:1px solid var(--line);">${td(escapeHtml(r.receivedDate||''))}${td(escapeHtml(r.processedDate||''))}${td(escapeHtml(r.customer||''))}${td(escapeHtml(r.plantName||''))}${td(escapeHtml(r.invoiceType||''))}${td(Number(r.depositAmount) ? Number(r.depositAmount).toLocaleString('ko-KR') : '')}${td(btn('om-check-show', '찾기', `data-q="${escapeHtml(r.customer||r.plantName||'')}"`, 'var(--sky)'))}</tr>`).join('')}</tbody>
       </table></div>` : `<div style="font-size:12px; color:var(--muted);">없음</div>`}
-      ${covered.length ? `<div style="font-size:11.5px; color:var(--muted); margin:8px 0 2px;">같은 고객(이름·연락처)의 다른 행에 매출·입금이 있는 건 ${covered.length}건 — 같이 청구한 것으로 보여 위 건수에서 뺐습니다(접수일 앞뒤 45일 안${prevNote}).</div>
+      ${covered.length ? `<div style="font-size:11.5px; color:var(--muted); margin:8px 0 2px;">같은 고객(이름·연락처)의 다른 행에 매출·입금이 있는 건 ${covered.length}건 — 같이 청구한 것으로 보여 위 건수에서 뺐습니다(접수일 45일 전 ~ 120일 뒤${prevNote}).</div>
       <div style="overflow-x:auto; opacity:.75;"><table style="border-collapse:collapse; width:100%;">
         <thead><tr>${th('접수일자')}${th('고객명')}${th('발전소명')}${th('매출이 적힌 다른 행')}${th('')}</tr></thead>
         <tbody>${covered.map(({r, others})=>`<tr style="border-top:1px solid var(--line);">${td(escapeHtml(r.receivedDate||''), 'white-space:nowrap;')}${td(escapeHtml(r.customer||''))}${td(escapeHtml(r.plantName||''))}${td(others.map(otherTxt).join('<br>'))}${td(btn('om-check-show', '찾기', `data-q="${escapeHtml(r.customer||r.plantName||'')}"`, 'var(--sky)'))}</tr>`).join('')}</tbody>
