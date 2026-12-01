@@ -13888,9 +13888,14 @@ function omCheckPanelHtml(){
   if(!omCheckVisible()) return '';
   const rows = omListState.rows || [];
   if(!rows.length) return '';
-  const noAmt = rows.filter(omPaidMissingAmount).sort((a,b)=>String(a.receivedDate||'').localeCompare(String(b.receivedDate||'')));
+  const noAmtAll = rows.filter(omPaidMissingAmount).sort((a,b)=>String(a.receivedDate||'').localeCompare(String(b.receivedDate||'')))
+    .map(r => ({ r, others: omSameCustomerPaidRows(r) }));
+  const noAmt = noAmtAll.filter(x => !x.others.length).map(x => x.r);
+  const covered = noAmtAll.filter(x => x.others.length);
   const docs = omAsDocs.loaded ? omUnlistedAsDocs() : [];
   const total = noAmt.length + docs.length;
+  const prevNote = omPrevYear.sheet ? ` · "${omPrevYear.sheet}" 시트(${omPrevYear.rows.length}건)도 같이 봅니다` : '';
+  const otherTxt = o => `${o.sheetLabel ? escapeHtml(o.sheetLabel) + ' ' : ''}${o.xlRow ? o.xlRow + '행 · ' : ''}${escapeHtml(o.receivedDate||o.processedDate||'')} · 매출 ${Number(o.amount) ? Number(o.amount).toLocaleString('ko-KR') : '-'} · 입금 ${Number(o.depositAmount) ? Number(o.depositAmount).toLocaleString('ko-KR') : '-'}`;
   const open = omCheckOpen === null ? total > 0 : omCheckOpen;
   const btn = (cls, label, attrs, color) => `<button class="${cls}" ${attrs||''} style="font-size:11px; padding:3px 8px; border-radius:6px; border:1px solid ${color||'var(--line)'}; background:transparent; color:${color||'var(--muted)'}; cursor:pointer; white-space:nowrap;">${label}</button>`;
   const when = omAsDocs.at ? new Date(omAsDocs.at).toLocaleString('ko-KR',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}) : '';
@@ -13906,8 +13911,13 @@ function omCheckPanelHtml(){
         <thead><tr>${th('접수일자')}${th('처리일자')}${th('고객명')}${th('발전소명')}${th('세금계산서/현금영수증')}${th('입금액')}${th('')}</tr></thead>
         <tbody>${noAmt.map(r=>`<tr style="border-top:1px solid var(--line);">${td(escapeHtml(r.receivedDate||''))}${td(escapeHtml(r.processedDate||''))}${td(escapeHtml(r.customer||''))}${td(escapeHtml(r.plantName||''))}${td(escapeHtml(r.invoiceType||''))}${td(Number(r.depositAmount) ? Number(r.depositAmount).toLocaleString('ko-KR') : '')}${td(btn('om-check-show', '찾기', `data-q="${escapeHtml(r.customer||r.plantName||'')}"`, 'var(--sky)'))}</tr>`).join('')}</tbody>
       </table></div>` : `<div style="font-size:12px; color:var(--muted);">없음</div>`}
+      ${covered.length ? `<div style="font-size:11.5px; color:var(--muted); margin:8px 0 2px;">같은 고객(이름·연락처)의 다른 행에 매출·입금이 있는 건 ${covered.length}건 — 같이 청구한 것으로 보여 위 건수에서 뺐습니다(접수일 앞뒤 45일 안${prevNote}).</div>
+      <div style="overflow-x:auto; opacity:.75;"><table style="border-collapse:collapse; width:100%;">
+        <thead><tr>${th('접수일자')}${th('고객명')}${th('발전소명')}${th('매출이 적힌 다른 행')}${th('')}</tr></thead>
+        <tbody>${covered.map(({r, others})=>`<tr style="border-top:1px solid var(--line);">${td(escapeHtml(r.receivedDate||''), 'white-space:nowrap;')}${td(escapeHtml(r.customer||''))}${td(escapeHtml(r.plantName||''))}${td(others.map(otherTxt).join('<br>'))}${td(btn('om-check-show', '찾기', `data-q="${escapeHtml(r.customer||r.plantName||'')}"`, 'var(--sky)'))}</tr>`).join('')}</tbody>
+      </table></div>` : ''}
       <div style="font-size:12.5px; font-weight:700; margin:12px 0 4px;">② 세금계산서·현금영수증은 있는데 리스트에 없는 건 (${omAsDocs.loaded ? docs.length + '건' : '확인 중'})</div>
-      <div style="font-size:11px; color:var(--muted); margin-bottom:6px;">${escapeHtml(OM_AS_DOC_DIR)} 의 ${OM_AS_DOC_FOLDERS.map(x=>x[0]).join('·')} 폴더 파일 이름(연락처·사업자번호·이름)으로 찾습니다. ${omListYear(rows)}년이 아닌 날짜의 파일은 보지 않습니다.
+      <div style="font-size:11px; color:var(--muted); margin-bottom:6px;">${escapeHtml(OM_AS_DOC_DIR)} 의 ${OM_AS_DOC_FOLDERS.map(x=>x[0]).join('·')} 폴더 파일 이름(연락처·사업자번호·이름)으로 찾습니다. ${omListYear(rows)}년이 아닌 날짜의 파일은 보지 않습니다${prevNote}.
         ${when ? `폴더 확인: ${escapeHtml(when)} (파일 ${omAsDocs.files.length}개)` : '아직 폴더를 확인한 적이 없습니다.'}
         ${btn('om-check-rescan', omAsDocs.scanning ? '확인 중…' : '🔄 폴더 다시 확인', omAsDocs.scanning ? 'disabled' : '', 'var(--sky)')}
         ${omAsDocs.error ? `<span style="color:var(--neg);">${escapeHtml(omAsDocs.error)}</span>` : ''}</div>
@@ -13927,7 +13937,7 @@ function bindOMCheckPanel(){
     omListState.search = b.dataset.q || ''; omListState.page = 1; renderOMListMain();
   }));
   const rescan = panel.querySelector('.om-check-rescan');
-  if(rescan) rescan.addEventListener('click', async ()=>{ rescan.disabled = true; rescan.textContent = '확인 중…'; await scanOMAsDocs(true); renderOMListMain(); });
+  if(rescan) rescan.addEventListener('click', async ()=>{ rescan.disabled = true; rescan.textContent = '확인 중…'; await scanOMAsDocs(true); await readOMPrevYear(true); renderOMListMain(); });
   const saveIgnored = async ()=>{ await saveFileToStorage(OM_AS_IGNORE_KEY, JSON.stringify(omAsDocs.ignored||[])); renderOMListMain(); };
   panel.querySelectorAll('.om-check-ignore').forEach(b=>b.addEventListener('click', async ()=>{
     if(!confirm(`이 서류를 "리스트에 없음" 표시에서 뺄까요?\n${b.dataset.key}\n(모든 사람 화면에서 빠집니다. 아래 "제외 모두 되돌리기"로 되돌릴 수 있습니다)`)) return;
@@ -13956,10 +13966,11 @@ function bindOMCheckPanel(){
 }
 // O&M 탭을 열 때: 서버에 올라간 서류 목록을 불러오고, 도우미가 있으면 폴더를 다시 읽는다(10분 간격).
 async function refreshOMAsDocsInBackground(){
-  const first = !omAsDocs.loaded;
-  await ensureOMAsDocs();
+  const first = !omAsDocs.loaded || !omPrevYear.loaded;
+  await Promise.all([ensureOMAsDocs(), ensureOMPrevYear()]);
   const changed = await scanOMAsDocs(false);
-  if((first || changed) && state.activeTab === 'omList' && !document.querySelector('#main input:focus, #main textarea:focus')) renderOMListMain();
+  const prevChanged = await readOMPrevYear(false);
+  if((first || changed || prevChanged) && state.activeTab === 'omList' && !document.querySelector('#main input:focus, #main textarea:focus')) renderOMListMain();
 }
 
 let omLastOpenCheck = 0;
