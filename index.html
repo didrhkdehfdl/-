@@ -13757,6 +13757,75 @@ function asDocMatchesRow(doc, row){
   return doc.names.some(n => hay.includes(n));
 }
 function omPaidMissingAmount(row){ return /유상/.test(String(row.freePaid||'')) && !(Number(row.amount) > 0); }
+// 작년 데이터 시트(예: "2025년도 데이터")도 같이 본다 — 작년에 접수해 올해 증빙이 나온 건, 같은 고객의 작년 행.
+// 작년 시트는 열 구성이 달라(세금계산서·입금액 칸 없음) 3행 머리글 글자로 열을 찾는다.
+// 엑셀 도우미가 켜진 PC가 6시간에 한 번 읽어 서버(om-prev-year)에 올리고, 다른 PC는 그 목록을 쓴다.
+const OM_PREV_YEAR_KEY = 'om-prev-year';
+let omPrevYear = { sheet:'', at:0, rows:[], loaded:false, loading:null, reading:false };
+function omPrevYearSheetName(){
+  const link = getLinkedFile(OM_LINK_KEY);
+  const m = String((link && link.sheet) || '').match(/(\d{4})/);
+  return m ? String(link.sheet).replace(m[1], String(Number(m[1]) - 1)) : '';
+}
+function parseOMPrevYearRows(aoa){
+  const head = (aoa||[])[OM_DATA_START - 2] || [];
+  const norm = s => String(s==null?'':s).replace(/\s/g,'');
+  const find = re => head.findIndex(h => re.test(norm(h)));
+  const c = { receivedDate: find(/^접수일자/), processedDate: find(/^처리일자/), requester: find(/^요청자/), plantName: find(/^발전소명/),
+    customer: find(/^고객명/), phone: find(/^연락처/), freePaid: find(/^유\/?무상/), amount: find(/^매출액/), depositAmount: find(/^입금액/), note: find(/^비고/) };
+  if(c.customer < 0 && c.plantName < 0) return [];
+  const get = (arr, k) => c[k] >= 0 ? arr[c[k]] : '';
+  const rows = [];
+  (aoa||[]).forEach((arr, i)=>{
+    if(i < OM_DATA_START - 1 || !arr) return;
+    const customer = String(get(arr,'customer')==null?'':get(arr,'customer')).trim(), plantName = String(get(arr,'plantName')==null?'':get(arr,'plantName')).trim();
+    if(!customer && !plantName) return;
+    const t = k => { const v = get(arr,k); return v==null ? '' : String(v).trim(); };
+    rows.push({ xlRow: i + 1, customer, plantName, phone: t('phone'), requester: t('requester'), freePaid: t('freePaid'), note: t('note'),
+      receivedDate: excelDateToIso(get(arr,'receivedDate')), processedDate: excelDateToIso(get(arr,'processedDate')),
+      amount: parseExcelNumber(get(arr,'amount')), depositAmount: c.depositAmount >= 0 ? parseExcelNumber(get(arr,'depositAmount')) : 0 });
+  });
+  return rows;
+}
+async function ensureOMPrevYear(){
+  if(omPrevYear.loaded) return;
+  if(!omPrevYear.loading) omPrevYear.loading = (async ()=>{
+    try{ const d = JSON.parse(await loadFileFromStorage(OM_PREV_YEAR_KEY) || 'null'); if(d){ omPrevYear.sheet = d.sheet||''; omPrevYear.at = d.at||0; omPrevYear.rows = d.rows||[]; } }
+    catch(e){ console.warn('O&M 작년 시트 목록 불러오기 실패', e); }
+    omPrevYear.loaded = true;
+  })();
+  await omPrevYear.loading;
+}
+async function readOMPrevYear(force){
+  const link = getLinkedFile(OM_LINK_KEY), want = omPrevYearSheetName();
+  if(!link || !want || omPrevYear.reading || !excelHelperRunning || excelHelperVersion < 41) return false;
+  if(!force && omPrevYear.sheet === want && Date.now() - (omPrevYear.at||0) < 6*3600*1000) return false;
+  omPrevYear.reading = true;
+  try{
+    const keyCols = [4, 10, 11];   // 접수일자·발전소명·고객명
+    const res = await excelHelperCall('/readvalues', { path: link.path, sheet: want, keyCols }, 3*60*1000);
+    if(res.sheet !== want) return false;   // 작년 시트가 없는 파일
+    const rows = parseOMPrevYearRows(res.rows);
+    omPrevYear.sheet = want; omPrevYear.at = Date.now(); omPrevYear.rows = rows;
+    await saveFileToStorage(OM_PREV_YEAR_KEY, JSON.stringify({ sheet: want, at: omPrevYear.at, rows }));
+    return true;
+  }catch(e){ if(!(e && e.helperBusy)) console.warn('O&M 작년 시트 읽기 실패', e); return false; }
+  finally{ omPrevYear.reading = false; }
+}
+// ①에서 같은 고객(이름 또는 연락처)이 접수일 앞뒤 45일 안의 다른 행에 매출·입금을 적어 둔 경우 — 같이 청구한 것으로 보고 따로 보여 준다.
+function omSameCustomerPaidRows(row){
+  const nm = s => String(s||'').replace(/\(.*?\)|\s/g,'');
+  const dg = s => String(s||'').replace(/\D/g,'');
+  const name = nm(row.customer), phone = dg(row.phone);
+  const day = s => { const t = Date.parse(String(s||'').slice(0,10)); return isNaN(t) ? null : t; };
+  const base = day(row.receivedDate) ?? day(row.processedDate);
+  const near = r => { const d = day(r.receivedDate) ?? day(r.processedDate); return base == null || d == null || Math.abs(d - base) <= 45*86400000; };
+  const same = r => (name.length >= 2 && nm(r.customer) === name) || (phone.length >= 10 && dg(r.phone) === phone);
+  const paid = r => Number(r.amount) > 0 || Number(r.depositAmount) > 0;
+  const cur = (omListState.rows||[]).filter(r => r !== row && r.id !== row.id && same(r) && near(r) && paid(r)).map(r => ({ ...r, sheetLabel:'' }));
+  const prev = (omPrevYear.rows||[]).filter(r => same(r) && near(r) && paid(r)).map(r => ({ ...r, sheetLabel: omPrevYear.sheet }));
+  return [...cur, ...prev];
+}
 // "⚠ 확인 필요" 표시(상자·매출액 칸 빨간 표시·AS 서류 폴더 확인)는 찬호 본인 계정(코드에 고정된 관리자)에게만 보인다.
 function omCheckVisible(){ const u = fbAuth.currentUser; return !!(u && isAdminEmail(u.email)); }
 // 리스트가 몇 년도 것인지 — 접수·처리일자 중 가장 많은 해
@@ -13773,7 +13842,7 @@ function omUnlistedAsDocs(){
   return (omAsDocs.files||[]).map(f=>({ ...f, p: parseAsDocName(f.name) }))
     .filter(f => !ignored.has(f.type + '/' + f.name))
     .filter(f => !f.p.date || f.p.date.slice(0,4) === year)
-    .filter(f => !rows.some(r => asDocMatchesRow(f.p, r)))
+    .filter(f => !rows.some(r => asDocMatchesRow(f.p, r)) && !(omPrevYear.rows||[]).some(r => asDocMatchesRow(f.p, r)))
     .sort((a,b)=> String(a.p.date||'9').localeCompare(String(b.p.date||'9')));
 }
 async function ensureOMAsDocs(){
