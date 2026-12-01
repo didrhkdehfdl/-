@@ -14027,7 +14027,7 @@ const CORP_CARD_LIST_KEY = 'corp-card-list';
 // "개인불출카드"로 본다. "경기지사 법인카드 수불부" 표를 그대로 옮겨온
 // 최초 분류이고, 카드마다 나중에 화면의 종류 선택 칸으로 바꿀 수도 있다.
 const CORP_CARD_CATEGORY_LAST4 = {
-  shared: ['8992','9901','5967','4996','5979','1995'],
+  shared: ['8992','9901','5967','4996'],   // 1995(이진원)·5979(서준호)는 2026-12부터 개인불출카드
   safety: ['0966','0949','0931','1951'],
   supplies: ['5927','2901'],
   office: ['0905'],
@@ -14113,6 +14113,21 @@ const CORP_CARD_REISSUE_202612 = [
   ['6250-0307-9510-0966', '6250-0333-7228-1951'],
 ];
 const CORP_CARD_REISSUE_FROM_MONTH = 12;
+// 2026-12-01: 1995 카드는 이진원, 5979 카드는 서준호 님 카드 — 개인불출카드로 옮긴다(카드마다 한 번만; 그 뒤 관리자가 바꾼 건 그대로).
+const CORP_CARD_OWNER_FIX_202612 = { '1995': '이진원', '5979': '서준호' };
+function migrateCorpCardOwners202612(){
+  let changed = 0;
+  corpCardState.cards.forEach(card=>{
+    if(!card || card.ownerFix202612 || isPrestigeCard(card)) return;
+    const name = CORP_CARD_OWNER_FIX_202612[digitsOf(card.cardNumber).slice(-4)];
+    if(!name) return;
+    if(card.category !== 'retired') card.category = 'personal';
+    card.assignedTo = [name];
+    card.ownerFix202612 = true;
+    changed++;
+  });
+  return changed;
+}
 const CORP_CARD_REISSUE_FROM_YM = '2026-12';
 const digitsOf = v => String(v||'').replace(/\D/g,'');
 function migrateCorpCardReissue202612(){
@@ -14465,6 +14480,8 @@ async function ensureCorpCardLoadedInner(){
     // 2026-12 카드 재발급(6장) — 번호 이력 넣기, 이 PC의 파일 연결을 새 카드 파일로
     if(saved && !(lastLoadMeta[CORP_CARD_LIST_KEY] && lastLoadMeta[CORP_CARD_LIST_KEY].error) && migrateCorpCardReissue202612()) categoryChanged = true;
     try{ relinkCorpCardReissue202612(); }catch(e){ console.warn('새 카드 파일 연결 실패', e); }
+    // 1995(이진원)·5979(서준호) → 개인불출카드
+    if(saved && !(lastLoadMeta[CORP_CARD_LIST_KEY] && lastLoadMeta[CORP_CARD_LIST_KEY].error) && migrateCorpCardOwners202612()) categoryChanged = true;
     if(categoryChanged) await saveCorpCardList();
     const needsMonthFix = [];
     for(const card of corpCardState.cards){
