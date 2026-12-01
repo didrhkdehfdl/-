@@ -14036,8 +14036,9 @@ const CORP_CARD_CATEGORY_LAST4 = {
 const CORP_CARD_CATEGORY_LABELS = {
   personal:'🔒 개인불출카드', shared:'🔓 공용카드', safety:'🦺 안전카드',
   supplies:'🧴 소모품카드', office:'🏢 사무실카드', offset:'🔁 상계카드',
+  retired:'🗂 이전 카드',
 };
-const CORP_CARD_CATEGORY_ORDER = ['personal','shared','safety','supplies','office','offset'];
+const CORP_CARD_CATEGORY_ORDER = ['personal','shared','safety','supplies','office','offset','retired'];
 function corpCardDefaultCategory(last4){
   for(const key of Object.keys(CORP_CARD_CATEGORY_LAST4)){
     if(CORP_CARD_CATEGORY_LAST4[key].includes(last4)) return key;
@@ -14077,7 +14078,8 @@ function canViewCorpCard(card){
     const me = String(currentUserName||'').trim();
     return PRESTIGE_VIEWERS.includes(me) || !!(getLinkedFile(prestigeLinkKey('ledger')) || getLinkedFile(prestigeLinkKey('list')));
   }
-  if(card.category !== 'personal') return true;   // 공용·안전·소모품 등은 모두 공개
+  const viewCat = card.category === 'retired' ? (card.retiredFrom || 'personal') : card.category;   // 이전 카드는 원래 종류로 본다
+  if(viewCat !== 'personal') return true;   // 공용·안전·소모품 등은 모두 공개
   if(canViewAllCorpCards()) return true;
   const me = String(currentUserName||'').trim();
   if(!me) return false;
@@ -14100,6 +14102,7 @@ const CORP_CARD_ASSIGNED_NAMES = {
   '6250-0333-7223-1964': ['진재혁'],
   '6250-0333-7222-1981': ['최지석'],
   '6250-0333-7227-2901': ['김호현'],
+  '6250-0333-7226-1995': ['이진원'],
 };
 // 2026-12-01부터 법인카드 6장이 새 번호로 재발급됐다(사용자는 그대로) — [예전 번호, 새 번호].
 // 카드 목록을 불러올 때 한 번 번호 이력(numberHistory: 1월부터 예전 번호, 12월부터 새 번호)을 넣는다.
@@ -14170,6 +14173,118 @@ function relinkCorpCardReissue202612(){
     if(!m || m[2] !== digitsOf(oldNo).slice(-4)) return;
     const name = `(${digitsOf(newNo).slice(-4)}) 법인카드내역.xlsx`;
     setLinkedFile(key, { ...link, path: `${m[1]}\\${name}`, name, cardNumber: newNo });
+  });
+}
+// 2027-01-01부터: 재발급된 6장을 "예전 카드"(~2026-11 내역, 🗂 이전 카드 상자)와 "새 카드"(2026-12~ 내역)로 나눈다.
+// 예전 카드는 원래 id를 그대로 쓰고(번호는 예전 번호로), 새 카드는 새 id("원래id-2612")로 원래 자리에 놓는다.
+// 2026-12-01 이후 날짜의 행(날짜가 없으면 12월 탭의 행)만 새 카드로 옮긴다 — 옮긴 행은 예전 카드의 "지운 기록"에
+// "새 카드로 옮김"으로 남겨, 예전 상태를 가진 다른 PC가 저장해도 되살아나지 않게 한다. id가 정해져 있어 여러 PC가 해도 같다.
+const CORP_CARD_SPLIT_FROM_DATE = '2027-01-01';
+const CORP_CARD_SPLIT_MOVE_FROM = '2026-12-01';
+const corpCardSplitNewId = oldId => `${oldId}-2612`;
+function corpCardMonthLabelLike(tmpl, num){
+  const sample = (tmpl && tmpl.months && tmpl.months[0]) || '';
+  return /\d\s+월/.test(sample) ? `${num} 월` : `${num}월`;
+}
+async function splitCorpCardReissue202701(){
+  if(isoDate(new Date()) < CORP_CARD_SPLIT_FROM_DATE) return;
+  if(lastLoadMeta[CORP_CARD_LIST_KEY] && lastLoadMeta[CORP_CARD_LIST_KEY].error) return;
+  for(const [oldNo, newNo] of CORP_CARD_REISSUE_202612){
+    try{
+      const nd = digitsOf(newNo), od = digitsOf(oldNo);
+      const cards = corpCardState.cards;
+      const card = cards.find(c=>!isPrestigeCard(c) && c.category !== 'retired' && digitsOf(c.cardNumber) === nd && (c.numberHistory||[]).some(h=>digitsOf(h.cardNumber) === od));
+      if(!card) continue;
+      const newId = corpCardSplitNewId(card.id);
+      if(cards.some(c=>c.id === newId)) continue;
+      if(corpCardLoadFailed.has(card.id)) continue;      // 내역을 못 읽었으면 다음에
+      const tmpl = corpCardTemplates[card.id];
+      if(!tmpl) continue;
+      const rows = corpCardState.rowsByCard[card.id] || {};
+      const newRows = {};
+      Object.entries(rows).forEach(([m, list])=>(list||[]).forEach(r=>{
+        if(!r || !r.id) return;
+        const d = String(r.date||'');
+        const isNew = /^\d{4}-\d{2}-\d{2}$/.test(d) ? d >= CORP_CARD_SPLIT_MOVE_FROM : monthNumFromLabel(m) === 12;
+        if(isNew) (newRows[m] = newRows[m] || []).push(r);
+      }));
+      // 새 카드의 달 탭: 12월, 그리고 새해 1월~이번 달(옮긴 행이 있던 탭도)
+      const now = new Date();
+      const upTo = now.getFullYear() >= 2028 ? 12 : (now.getFullYear() === 2027 ? now.getMonth() + 1 : 0);
+      const labelOf = n => tmpl.months.find(m=>monthNumFromLabel(m)===n) || corpCardMonthLabelLike(tmpl, n);
+      const newMonths = [labelOf(12)];
+      for(let n = 1; n <= upTo; n++) newMonths.push(labelOf(n));
+      Object.keys(newRows).forEach(m=>{ if(!newMonths.includes(m)) newMonths.push(m); });
+      newMonths.forEach(m=>{ newRows[m] = newRows[m] || []; });
+      // ① 새 카드의 양식·내역을 먼저 저장(목록에 올리기 전)
+      await saveCorpCardTemplate(newId, tmpl.buffer, tmpl.fileName, newMonths);
+      corpCardState.rowsByCard[newId] = newRows;
+      const r1 = await saveCorpCardRows(newId);
+      if(r1 && r1.ok === false) throw new Error(r1.reason || '새 카드 내역을 저장하지 못했습니다');
+      // ② 목록: 새 카드는 원래 자리, 예전 카드는 맨 뒤(이전 카드 상자)
+      const { numberHistory, ...rest } = card;
+      const n4 = nd.slice(-4), o4 = od.slice(-4);
+      const newCard = { ...JSON.parse(JSON.stringify(rest)), id: newId, cardNumber: newNo, label: (card.label && card.label !== n4 && card.label !== o4) ? card.label : n4, splitFrom: card.id };
+      const idx = cards.indexOf(card);
+      card.cardNumber = oldNo;
+      delete card.numberHistory;
+      if(!card.label || card.label === n4) card.label = o4;
+      card.retiredFrom = card.category || 'personal';
+      card.category = 'retired';
+      card.splitTo = newId;
+      cards.splice(idx, 1, newCard);
+      cards.push(card);
+      if(corpCardState.activeCardId === card.id) corpCardState.activeCardId = newId;
+      await saveCorpCardList();
+      console.log(`이전 카드 나눔: ${o4} → 새 카드 ${n4} (옮긴 행 ${corpCardRowsWithMonth(newRows).length}건)`);
+    }catch(e){ console.warn('이전 카드 나누기 실패', oldNo.slice(-4), e); }
+  }
+  // ③ 예전 카드에 남은(옮긴) 행 빼기 — 다른 PC가 되살린 경우도 여기서 다시 뺀다
+  for(const old of corpCardState.cards.filter(c=>c.category === 'retired' && c.splitTo)){
+    try{ await finishCorpCardSplit(old); }catch(e){ console.warn('이전 카드 정리 실패', old.label, e); }
+  }
+  relinkCorpCardSplit202701();
+}
+async function finishCorpCardSplit(old){
+  const nw = corpCardState.cards.find(c=>c.id === old.splitTo);
+  if(!nw || corpCardLoadFailed.has(old.id) || corpCardLoadFailed.has(nw.id)) return;
+  const newIds = new Set(corpCardRowsWithMonth(corpCardState.rowsByCard[nw.id]).map(x=>x.row.id));
+  const rows = corpCardState.rowsByCard[old.id] = corpCardState.rowsByCard[old.id] || {};
+  const dup = corpCardRowsWithMonth(rows).filter(x=>newIds.has(x.row.id));
+  if(dup.length){
+    await recordCorpCardDeletions(old.id, dup, '이전 카드 나누기 — 새 카드로 옮김');
+    Object.keys(rows).forEach(m=>{ rows[m] = (rows[m]||[]).filter(r=>!(r && newIds.has(r.id))); });
+  }
+  // 비게 된 12월 탭은 예전 카드에서 뺀다(12월부터는 새 카드)
+  const tmpl = corpCardTemplates[old.id];
+  const emptyDec = tmpl ? tmpl.months.filter(m=>monthNumFromLabel(m) === 12 && !(rows[m]||[]).length) : [];
+  if(emptyDec.length){
+    tmpl.months = tmpl.months.filter(m=>!emptyDec.includes(m));
+    await saveCorpCardTemplate(old.id, tmpl.buffer, tmpl.fileName, tmpl.months);
+    if(emptyDec.includes(corpCardState.activeMonth) && corpCardState.activeCardId === old.id) corpCardState.activeMonth = pickDefaultCorpCardMonth(tmpl.months);
+  }
+  if(dup.length){
+    const r = await saveCorpCardRows(old.id);
+    if(r && r.ok === false) console.warn('이전 카드 내역 저장 미룸', r.reason);
+  }
+}
+// 이 PC의 파일 연결: 새 파일("(1995) 법인카드내역.xlsx")에 연결돼 있던 것을 새 카드로 옮기고,
+// 예전 카드는 "이전" 폴더의 예전 파일("이전\(4996) 법인카드내역.xlsx")에 연결한다.
+function relinkCorpCardSplit202701(){
+  corpCardState.cards.filter(c=>c.splitFrom).forEach(nw=>{
+    const old = corpCardState.cards.find(c=>c.id === nw.splitFrom);
+    if(!old) return;
+    const oKey = corpCardLinkKey(old.id), nKey = corpCardLinkKey(nw.id);
+    const ol = getLinkedFile(oKey);
+    if(!ol || !ol.path) return;
+    const n4 = digitsOf(nw.cardNumber).slice(-4), o4 = digitsOf(old.cardNumber).slice(-4);
+    const isNewFile = digitsOf(ol.cardNumber) === digitsOf(nw.cardNumber) || String(ol.name || ol.path).includes(`(${n4})`);
+    if(!isNewFile) return;   // 이미 예전 파일에 연결돼 있음
+    if(!getLinkedFile(nKey)) setLinkedFile(nKey, { ...ol });
+    const { cardNumber, ...rest } = ol;
+    const m = String(ol.path).match(/^(.*[\\\/]법인카드[\\\/]2026년)[\\\/]\(\d{4}\) 법인카드내역\.xlsx$/);
+    if(m){ const name = `(${o4}) 법인카드내역.xlsx`; setLinkedFile(oKey, { ...rest, path: `${m[1]}\\이전\\${name}`, name }); }
+    else setLinkedFile(oKey, null);
   });
 }
 // 재발급된 카드에 새로 연결한 파일 이름에 그 카드의 번호(끝 4자리) 하나가 들어 있으면 그 번호 — 그 번호로 쓴 달만 그 파일에 넣는다.
@@ -14465,7 +14580,7 @@ async function ensureCorpCardLoadedInner(){
     let categoryChanged = false;
     corpCardState.cards.forEach(card=>{
       const expected = corpCardDefaultCategory(String(card.cardNumber||'').replace(/\D/g,'').slice(-4) || card.label); // 이름을 바꿔도 종류가 바뀌지 않게 번호로 본다
-      const shouldFix = !card.category || (expected!=='personal' && card.category!==expected);
+      const shouldFix = card.category !== 'retired' && (!card.category || (expected!=='personal' && card.category!==expected));
       if(shouldFix){
         card.category = expected;
         categoryChanged = true;
@@ -14501,6 +14616,8 @@ async function ensureCorpCardLoadedInner(){
         }
       }catch(e){ console.error('법인카드 양식 복원 실패', e); }
     }
+    // 2027-01-01부터 재발급 카드 6장을 이전 카드·새 카드로 나눈다
+    try{ await splitCorpCardReissue202701(); }catch(e){ console.warn('이전 카드 나누기 실패', e); }
     const activeCard = corpCardState.cards.find(c=>c.id===corpCardState.activeCardId);
     if(activeCard){
       const tmpl = corpCardTemplates[activeCard.id];
@@ -17762,7 +17879,7 @@ async function renderCorpCardMainInner(){
       </div>
     </div>
     ${!activeCard ? `<div class="empty-side">등록된 카드가 없습니다. "+ 카드 추가"로 카드별 관리대장 엑셀을 올려주세요.</div>` : !tmpl ? `<div class="empty-side">이 카드의 양식 파일을 다시 올려주세요.</div>` : `
-    <div style="font-size:12px; color:var(--muted); margin-bottom:10px;">카드번호: ${escapeHtml(activeCard.cardNumber)}${(activeCard.numberHistory||[]).length > 1 ? ` <span title="달마다 그 달에 쓰던 번호로 관리대장·사용내역서·통합본이 만들어집니다.">(${activeCard.numberHistory.slice().sort((a,b)=>a.fromMonth-b.fromMonth).map(h=>`${h.fromMonth}월~ ${escapeHtml(String(h.cardNumber).slice(-4))}`).join(' → ')})</span>` : ''}${isAdminUser ? ` <button id="corpCardEditNumberBtn" title="카드가 재발급돼 번호가 바뀌었을 때 고칩니다(카드 버튼에는 끝 4자리가 표시됩니다)." style="font-size:11px; padding:2px 8px; border-radius:5px; border:1px solid var(--line); background:transparent; color:var(--sky); cursor:pointer; margin-left:2px;">수정</button>` : ''} · 버튼 이름: ${escapeHtml(activeCard.label||'')}${isAdminUser ? ` <button id="corpCardEditLabelBtn" title="카드 버튼에 보이는 이름을 고칩니다." style="font-size:11px; padding:2px 8px; border-radius:5px; border:1px solid var(--line); background:transparent; color:var(--sky); cursor:pointer; margin-left:2px;">수정</button>` : ''} · 사용자: ${escapeHtml((activeCard.assignedTo||[]).join('·') || '(없음)')}${isAdminUser ? ` <button id="corpCardEditOwnerBtn" title="카드 버튼 아래에 보이는 사용자(담당자) 이름을 고칩니다. 개인불출카드는 이 이름의 사용자에게 보입니다." style="font-size:11px; padding:2px 8px; border-radius:5px; border:1px solid var(--line); background:transparent; color:var(--sky); cursor:pointer; margin-left:2px;">수정</button>` : ''} · 양식 파일: ${escapeHtml(tmpl.fileName)}</div>
+    <div style="font-size:12px; color:var(--muted); margin-bottom:10px;">카드번호: ${escapeHtml(activeCard.cardNumber)}${activeCard.splitTo ? ` <span style="color:var(--gold);">(이전 카드 — 2026년 12월부터 새 카드 ${escapeHtml(digitsOf((corpCardState.cards.find(c=>c.id===activeCard.splitTo)||{}).cardNumber).slice(-4))}로 바뀜)</span>` : ''}${activeCard.splitFrom ? ` <span style="color:var(--muted);">(2026년 12월 재발급 — 그 전 내역은 🗂 이전 카드 ${escapeHtml(digitsOf((corpCardState.cards.find(c=>c.id===activeCard.splitFrom)||{}).cardNumber).slice(-4))})</span>` : ''}${(activeCard.numberHistory||[]).length > 1 ? ` <span title="달마다 그 달에 쓰던 번호로 관리대장·사용내역서·통합본이 만들어집니다.">(${activeCard.numberHistory.slice().sort((a,b)=>a.fromMonth-b.fromMonth).map(h=>`${h.fromMonth}월~ ${escapeHtml(String(h.cardNumber).slice(-4))}`).join(' → ')})</span>` : ''}${isAdminUser ? ` <button id="corpCardEditNumberBtn" title="카드가 재발급돼 번호가 바뀌었을 때 고칩니다(카드 버튼에는 끝 4자리가 표시됩니다)." style="font-size:11px; padding:2px 8px; border-radius:5px; border:1px solid var(--line); background:transparent; color:var(--sky); cursor:pointer; margin-left:2px;">수정</button>` : ''} · 버튼 이름: ${escapeHtml(activeCard.label||'')}${isAdminUser ? ` <button id="corpCardEditLabelBtn" title="카드 버튼에 보이는 이름을 고칩니다." style="font-size:11px; padding:2px 8px; border-radius:5px; border:1px solid var(--line); background:transparent; color:var(--sky); cursor:pointer; margin-left:2px;">수정</button>` : ''} · 사용자: ${escapeHtml((activeCard.assignedTo||[]).join('·') || '(없음)')}${isAdminUser ? ` <button id="corpCardEditOwnerBtn" title="카드 버튼 아래에 보이는 사용자(담당자) 이름을 고칩니다. 개인불출카드는 이 이름의 사용자에게 보입니다." style="font-size:11px; padding:2px 8px; border-radius:5px; border:1px solid var(--line); background:transparent; color:var(--sky); cursor:pointer; margin-left:2px;">수정</button>` : ''} · 양식 파일: ${escapeHtml(tmpl.fileName)}</div>
     ${(() => {
       const pending = unrecordedSummaryAll();
       if(!pending.length) return `<div style="font-size:12px; color:var(--pos); margin-bottom:12px;">✅ 모든 카드의 승인내역이 리스트에 다 적혀 있습니다. <span style="color:var(--muted);">(${escapeHtml(corpCardSummaryFromLabel())} 확인)</span></div>`;
@@ -19287,12 +19404,12 @@ function corpCardHelperColumns(){
 function corpCardUsesReportPdf(card){
   const link = getLinkedFile(corpCardLinkKey(card.id));
   if(!link) return false;
-  if(link.reportPdf === undefined) return cardNumbersOf(card).some(n=>/1956$/.test(String(n||'').replace(/\D/g,'')));
+  if(link.reportPdf === undefined) return cardNumbersOf(card).some(n=>/(1956|1975)$/.test(String(n||'').replace(/\D/g,'')));
   return !!link.reportPdf;
 }
 // 1956 카드는 PDF로 낼 때 비고 내용을 업무내용 칸 아래 줄로 옮긴다(비고 칸은 비운다).
 function corpCardPdfRows(card, rows){
-  if(!cardNumbersOf(card).some(n=>/1956$/.test(String(n||'').replace(/\D/g,'')))) return rows;
+  if(!cardNumbersOf(card).some(n=>/(1956|1975)$/.test(String(n||'').replace(/\D/g,'')))) return rows;
   return rows.map(r=>{
     const note = String(r.note||'').trim();
     if(!note) return r;
