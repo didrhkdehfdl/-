@@ -24441,7 +24441,7 @@ fbAuth.onAuthStateChanged(async (user) => {
 $ErrorActionPreference = 'Stop'
 $Port = 39217
 $AllowedOrigin = '__ALLOWED_ORIGIN__'
-$Version = '71'
+$Version = '72'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -24708,6 +24708,11 @@ function Set-CellValue($cell, $value){
   try { Invoke-Retry { [void]$o.GetType().InvokeMember('Value2', [Reflection.BindingFlags]::SetProperty, $null, $o, [object[]]@($plain)) } | Out-Null; return } catch { $errs += "$($_.Exception.Message)" }
   if($plain -is [string]){
     try { Invoke-Retry { [void]$o.GetType().InvokeMember('Formula', [Reflection.BindingFlags]::SetProperty, $null, $o, [object[]]@($plain)) } | Out-Null; return } catch { $errs += "$($_.Exception.Message)" }
+  } elseif($plain -is [double] -or $plain -is [int] -or $plain -is [long] -or $plain -is [decimal]){
+    # 숫자를 글자("23400")로 Formula에 넣으면 엑셀이 숫자로 받아들인다.
+    $ns = ([double]$plain).ToString('R', [Globalization.CultureInfo]::InvariantCulture)
+    try { Invoke-Retry { $cell.Formula = $ns } | Out-Null; return } catch { $errs += "$($_.Exception.Message)" }
+    try { Invoke-Retry { [void]$o.GetType().InvokeMember('Formula', [Reflection.BindingFlags]::SetProperty, $null, $o, [object[]]@($ns)) } | Out-Null; return } catch { $errs += "$($_.Exception.Message)" }
   }
   $addr = try { [string]$cell.Address($false, $false) } catch { '?' }
   $sheet = try { [string]$cell.Worksheet.Name } catch { '?' }
@@ -25863,7 +25868,7 @@ function Handle-CardMasterHipass($body){
           catch { Invoke-Retry { $dayCell.Formula = [string]$dayVal } | Out-Null }   # 그래도 형식 오류가 나면 글자로 넣는다(엑셀이 숫자로 알아봄)
           foreach($pair in @(@($supC, $sup), @($vatC, $vat), @($amtC, $amt))){
             $cell = $ws.Cells.Item([int]$r, [int]$pair[0])
-            if(-not ([string]$cell.Formula).StartsWith('=')){ [object]$nv = [double]$pair[1]; Invoke-Retry { $cell.Value2 = $nv } | Out-Null }
+            if(-not ([string]$cell.Formula).StartsWith('=')){ Set-CellValue $cell ([double]$pair[1]) }
           }
         }
         $done += "$($ws.Name) · 카드 $last4 $($items.Count)줄"
@@ -26908,6 +26913,8 @@ try {
     if($global:reqQueue.TryDequeue([ref]$ctx)){
       $global:shared.busy = $ctx.Request.Url.AbsolutePath
       try { Handle-Context $ctx } finally { $global:shared.busy = ''; $global:shared.file = ''; $global:shared.progress = @{ active=$false; pct=0; text='' }; $lastWork = Get-Date; $lastSnap = [datetime]::MinValue }
+      # 요청 처리 중 받은 엑셀 객체(시트·칸) 참조를 지금 풀어 준다 — 안 하면 Quit한 숨은 엑셀(EXCEL.EXE)이 꺼지지 않고 쌓인다.
+      try { [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect() } catch {}
       if($global:pendingSelfUpdate){
         # 새 도우미를 켜고 이 도우미는 끝낸다(새 도우미가 켜지면서 남은 예전 도우미를 끄고, 시작프로그램 파일도 바꾼다).
         try { Start-Process -FilePath $env:ComSpec -ArgumentList '/c', ('"' + $global:pendingSelfUpdate + '"') -WindowStyle Hidden; Log '새 도우미를 켜고 이 도우미는 끝냄' }
