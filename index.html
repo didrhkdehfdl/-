@@ -10839,6 +10839,26 @@ function cardNumberForMonth(card, month){
   const hit = hist.slice().sort((a,b)=>a.fromMonth-b.fromMonth).filter(h=>h.fromMonth <= num).pop();
   return (hit && hit.cardNumber) || card.cardNumber;
 }
+// 해마다 나눈 카드(2027-01-01부터)는 맡은 해가 정해져 있다 — 지난해 카드는 yearEnd 까지, 올해 카드는 yearFrom 부터.
+// 나누지 않은 카드는 모든 해.
+function corpCardYearOk(card, year){
+  const y = Number(year);
+  if(!card || !y) return true;
+  if(card.yearFrom && y < Number(card.yearFrom)) return false;
+  if(card.yearEnd && y > Number(card.yearEnd)) return false;
+  return true;
+}
+const CORP_CARD_FIRST_YEAR = 2026;   // 이 앱으로 법인카드를 관리하기 시작한 해
+// 행이 어느 해 통합본에 들어가는지. 날짜의 연도를 그 카드가 맡는 해(yearFrom~yearEnd, 올해까지) 안으로 맞춘다 —
+// 2025·2028처럼 잘못 적힌 연도는 가까운 해로 봐서, 나누기 전처럼 그 카드의 통합본에 그대로 들어가게 한다.
+function corpCardRowYear(card, r){
+  const ry = Number(String(r && r.date || '').slice(0,4)) || 0;
+  if(!ry) return 0;
+  const now = new Date().getFullYear();
+  const lo = Number(card && card.yearFrom) || CORP_CARD_FIRST_YEAR;
+  const hi = Math.max(lo, Math.min(Number(card && card.yearEnd) || now, now));
+  return Math.min(Math.max(ry, lo), hi);
+}
 function cardMatchesApproval(card, cardNoStr){
   return cardNumbersOf(card).some(n=>{ const p = cardParts(n); return p && approvalRowMatchesCard(cardNoStr, p); });
 }
@@ -11258,6 +11278,15 @@ function corpCardRowToBlock(row){
 // 연결해 두면 "💾 최신 데이터로 PC 파일 갱신"이 PC 파일의 지금 내용을 읽어(엑셀에 열려 있으면 저장 안 한
 // 내용까지) 카드 블록만 최신 내역으로 채운 뒤 그 파일에 바로 저장한다. 다운로드·덮어쓰기가 필요 없다.
 const cardMasterLinkKey = id => 'cardmaster:' + id;
+// 통합본 파일이 맡는 해 — 연결한 PC 파일(없으면 올린 통합본) 이름의 연도("02. 2027 사무실관리카드…" → 2027). 없으면 올해.
+// 통합본은 해마다 파일이 따로라, 쓰고 읽을 때 그 해 행·그 해 카드만 다룬다.
+function cardMasterYearOf(t){
+  if(!t) return new Date().getFullYear();
+  const link = getLinkedFile(cardMasterLinkKey(t.id));
+  const names = [link && link.name, link && link.path && String(link.path).split(/[\\\/]/).pop(), t.fileName, t.label];
+  for(const nm of names){ const m = String(nm||'').match(/(?:^|[^\d])(20\d{2})(?!\d)/); if(m) return Number(m[1]); }
+  return new Date().getFullYear();
+}
 // 채울 달 선택 — PC 파일 갱신·다운로드 두 버튼이 같이 쓴다(기본 이번 달만 처리해서 빠르다).
 function cardMasterMonthSelectHtml(t){
   return `<select class="cardmaster-link-month" data-id="${t.id}" title="어느 달 시트를 채울지(다운로드·PC 파일 갱신 공통)" style="padding:7px 8px; border-radius:7px; border:1px solid var(--line); background:var(--panel-2); color:var(--text); font-size:12.5px;">
@@ -11290,7 +11319,11 @@ function bindCardMasterLinkButtons(rerender){
   document.querySelectorAll('.cardmaster-link-pick').forEach(btn=>btn.addEventListener('click', async ()=>{
     const t = tOf(btn); if(!t) return;
     const label = btn.textContent; btn.textContent = '파일 선택 창을 띄웠습니다…'; btn.disabled = true;
-    try{ const link = await pickLinkedFile(cardMasterLinkKey(t.id), `통합본 엑셀 파일 선택 (${t.label})`); if(link) rerender(); }
+    try{
+      const before = getLinkedFile(cardMasterLinkKey(t.id));
+      const link = await pickLinkedFile(cardMasterLinkKey(t.id), `통합본 엑셀 파일 선택 (${t.label})`);
+      if(link){ if(!before || before.path !== link.path) resetCardMasterSnaps(t.id); rerender(); }
+    }
     catch(e){ alert(linkedFileErrorMessage(e)); }
     finally{ btn.textContent = label; btn.disabled = false; if(excelHelperRunning === false) rerender(); }
   }));
@@ -11303,6 +11336,7 @@ function bindCardMasterLinkButtons(rerender){
     const t = tOf(btn); if(!t) return;
     const sel = document.querySelector(`.cardmaster-link-month[data-id="${t.id}"]`);
     const num = sel && sel.value !== 'all' ? Number(sel.value) : null;
+    const yr = cardMasterYearOf(t);   // 이 통합본 파일의 해
     if(!num){ alert('되살릴 달을 오른쪽 위 선택칸에서 골라주세요(예: 10월).'); return; }
     const label = btn.textContent; btn.disabled = true; btn.textContent = '파일 읽는 중…';
     try{
@@ -11315,8 +11349,8 @@ function bindCardMasterLinkButtons(rerender){
         const plan = [], diag = [];
         fileMap.forEach((rows, key)=>{
           const [nS, l4] = key.split('|'); if(Number(nS) !== num) return;
-          const card = cardForMasterKey(num, l4);
-          const have = card ? appCardMonthNorm(card, num).length : 0;
+          const card = cardForMasterKey(num, l4, yr);
+          const have = card ? appCardMonthNorm(card, num, yr).length : 0;
           if(rows.length || have) diag.push(`${l4}: 파일 ${rows.length}건 / 앱 ${card ? have+'건' : '(앱에 없는 카드)'}`);
           if(card && rows.length && have === 0) plan.push({ card, l4, rows });
         });
@@ -11335,12 +11369,12 @@ function bindCardMasterLinkButtons(rerender){
       try{
         for(const p of plan){
           await refreshCorpCardRowsFromServer(p.card.id);
-          if(appCardMonthNorm(p.card, num).length) continue;   // 그 사이 생겼으면 건너뜀
-          await applyCardMasterRowsToCard(p.card, num, p.rows);
+          if(appCardMonthNorm(p.card, num, yr).length) continue;   // 그 사이 생겼으면 건너뜀
+          await applyCardMasterRowsToCard(p.card, num, p.rows, yr);
           await saveCorpCardRows(p.card.id);
         }
       }finally{ cardMasterSuppressAuto = false; }
-      rememberCardMasterWritten(t.id, buildCardMasterWritePayload(num));
+      rememberCardMasterWritten(t.id, buildCardMasterWritePayload(num, yr));
       if(typeof recomputeCorpCardMismatches === 'function') recomputeCorpCardMismatches();
       alert(`${num}월 내역을 되살렸습니다.\n${plan.map(p=>`${p.l4}: ${p.rows.length}건`).join('\n')}\n\n법인카드 탭에서 확인해주세요(직급·사용장소처럼 통합본에 없는 칸은 비어 있습니다).`);
     }catch(e){ alert(linkedFileErrorMessage(e)); }
@@ -11412,7 +11446,7 @@ function bindCardMasterLinkButtons(rerender){
       await flushCorpCardSave({ silent:true });
       // 하이패스 카드(승인내역 → 통합본)는 이번에 다시 쓴다.
       try{ const sg = JSON.parse(localStorage.getItem(HIPASS_SIG_KEY)||'{}')||{}; if(sg[t.id]){ if(onlyMonth) delete sg[t.id][onlyMonth]; else delete sg[t.id]; } localStorage.setItem(HIPASS_SIG_KEY, JSON.stringify(sg)); }catch(e){}
-      const months = buildCardMasterWritePayload(onlyMonth);
+      const months = buildCardMasterWritePayload(onlyMonth, cardMasterYearOf(t));
       if(!months.length){
         await flushHipassToCardMaster();
         const diag = corpCardState.cards.map(c=>{ const labs = Object.entries(corpCardState.rowsByCard[c.id]||{}).filter(([,rs])=>(rs||[]).some(r=>r.date)).map(([l])=>l); return `${String(c.cardNumber||'').slice(-4) || c.label}${cardParts(c.cardNumber) ? '' : '(카드번호 형식 이상)'}: ${labs.join(',') || '-'}`; }).join('\n');
@@ -11463,7 +11497,7 @@ async function downloadCardMasterViaHelper(tmplId, onlyMonth, onStatus){
   }
   await ensureCorpCardLoaded();   // 카드관리 탭에서 바로 누르면 법인카드 내역이 아직 안 불러와져 있다
   await flushCorpCardSave({ silent:true });
-  const months = buildCardMasterWritePayload(onlyMonth);
+  const months = buildCardMasterWritePayload(onlyMonth, cardMasterYearOf(tmpl));
   if(!months.length){ alert(`법인카드 탭에서 ${onlyMonth ? onlyMonth+'월 ' : ''}내역(날짜가 적힌 행)을 찾지 못했습니다.`); return true; }
   const fileName = tmpl.fileName || '통합본.xlsx';
   if(onStatus) onStatus('엑셀에서 채우는 중…');
@@ -11511,18 +11545,21 @@ function corpCardApprovedRows(card, rows){
   const ok = new Set(res.rows.filter(x=>x.status === 'match').map(x=>x.id));
   return dated.filter(r=>ok.has(r.id));
 }
-function buildCardMasterWritePayload(onlyMonth){
+// year: 채울 통합본 파일의 해(cardMasterYearOf). 통합본은 해마다 파일이 따로라 그 해 행만 넣는다.
+function buildCardMasterWritePayload(onlyMonth, year){
+  const yr = Number(year) || new Date().getFullYear();
   const byMonth = new Map();
   corpCardState.cards.forEach(card=>{
     if(!cardParts(card.cardNumber) || isPrestigeCard(card)) return;   // 품위유지비 카드는 통합본에 넣지 않는다
+    if(!corpCardYearOk(card, yr)) return;   // 해마다 나눈 카드는 맡은 해의 통합본에만
     Object.entries(corpCardState.rowsByCard[card.id]||{}).forEach(([label, rows])=>{
       const num = monthNumFromLabel(label);
       if(!num || (onlyMonth && num !== onlyMonth)) return;
-      const allDated = (rows||[]).filter(r=>r.date);
+      const allDated = (rows||[]).filter(r=>r.date && corpCardRowYear(card, r) === yr);
       if(!allDated.length) return;
       const dated = corpCardApprovedRows(card, allDated);   // 승인내역에 있는 건만(없는 건은 빼서 블록에서도 지운다)
       // 그 달에 쓰던 카드번호의 블록에 넣는다(재발급 전 달은 예전 번호, 이후 달은 새 번호).
-      const monthNumber = cardNumberForMonth(card, num);
+      const monthNumber = cardNumberForMonth(card, `${yr}-${String(num).padStart(2,'0')}`);
       const parts = cardParts(monthNumber);
       if(!parts) return;
       if(!byMonth.has(num)) byMonth.set(num, []);
@@ -11533,14 +11570,14 @@ function buildCardMasterWritePayload(onlyMonth){
   // (예: 지난달 시트를 복사해 새 달을 만들며 따라온 줄)은 승인내역에 없는 것이므로 비운다.
   // 그 카드의 승인내역이 있는데 앱 내역이 없으면(아직 입력 전이거나 내역이 사라진 경우) 파일은 건드리지 않는다.
   try{
-    const year = String(new Date().getFullYear());
+    const year = String(yr);
     const apprMonths = new Set((corpCardState.approvalEntries||[]).map(a=>String(a.isoDate||'')).filter(d=>d.startsWith(year+'-')).map(d=>Number(d.slice(5,7))));
     apprMonths.forEach(num=>{
       if(!num || (onlyMonth && num !== onlyMonth)) return;
       const ym = `${year}-${String(num).padStart(2,'0')}`;
       corpCardState.cards.forEach(card=>{
-        if(isPrestigeCard(card)) return;
-        const monthNumber = cardNumberForMonth(card, num);
+        if(isPrestigeCard(card) || !corpCardYearOk(card, yr)) return;
+        const monthNumber = cardNumberForMonth(card, ym);
         const parts = cardParts(monthNumber);
         if(!parts || (typeof HIPASS_CARD_LAST4 !== 'undefined' && HIPASS_CARD_LAST4.includes(parts.p4))) return;
         if((byMonth.get(num)||[]).some(c=>c.last4 === parts.p4)) return;
@@ -11589,6 +11626,14 @@ const flushCardMasterAutoWrite = debounce(async ()=>{
   await ensureCardMasterLoaded();
   const targets = corpCardMasterTemplates.filter(t=>getLinkedFile(cardMasterLinkKey(t.id)));
   if(!targets.length){ cardMasterAutoDirty.clear(); return; }
+  // 새해 내역이 있는데 그 해 통합본이 연결돼 있지 않으면 알린다(그 해 내역은 어느 파일에도 안 들어가므로).
+  try{
+    const yNow = new Date().getFullYear(), today = isoDate(new Date());
+    if(!targets.some(t=>cardMasterYearOf(t) === yNow) && localStorage.getItem('cardmaster-noyear-warn') !== today && buildCardMasterWritePayload(null, yNow).length){
+      localStorage.setItem('cardmaster-noyear-warn', today);
+      showLedgerToast(`${yNow}년 법인카드 내역을 넣을 ${yNow}년 통합본이 연결돼 있지 않습니다.\n지난해 통합본과 같은 폴더에 이름의 해만 바꾼 파일("02. ${yNow} 사무실관리카드 입출내역…")이 있으면 1분 안에 자동으로 연결됩니다(엑셀 도우미가 켜져 있어야 함).\n없으면 그 파일을 만들거나, 카드관리 탭에서 통합본으로 올리고 PC 파일을 연결해 주세요.\n(연결된 통합본에는 파일 이름의 해 내역만 들어갑니다)`, true);
+    }
+  }catch(e){}
   if(fileLockWaiting('cardmaster')){ setCardMasterAutoNote('⏳ 통합본 파일이 열려 있어 쓰기 대기 중 — 파일이 닫히면 자동으로 씁니다.'); return; }
   // 통합본에는 승인내역에 있는 줄만 쓰므로, 예전 승인내역으로 쓰면 새로 승인된 줄이 파일에서 빠진다 — 최신으로 받는다.
   if(!(await refreshApprovalEntriesFromServer(true)).ok){
@@ -11598,9 +11643,9 @@ const flushCardMasterAutoWrite = debounce(async ()=>{
   }
   // 바뀐 달이 하나도 없으면 도우미에 아무것도 묻지 않고 끝낸다(변경이 있을 때만 갱신).
   {
-    const fullPre = buildCardMasterWritePayload(null);
-    const byNumPre = new Map(fullPre.map(m=>[m.num, m]));
     const anyChange = cardMasterAutoDirty.size > 0 || targets.some(t=>{
+      const fullPre = buildCardMasterWritePayload(null, cardMasterYearOf(t));   // 통합본마다 그 파일의 해
+      const byNumPre = new Map(fullPre.map(m=>[m.num, m]));
       const snap = (cardMasterSnapAll()[t.id]) || {};
       if(!Object.keys(snap).length) return false;   // 아직 기준이 없으면(처음) 직접 고칠 때까지 기다린다
       if(Object.keys(snap).some(k=>cardMasterMonthSig(byNumPre.get(Number(k)) || { num:Number(k), cards:[] }) !== snap[k].sig)) return true;
@@ -11618,9 +11663,9 @@ const flushCardMasterAutoWrite = debounce(async ()=>{
       return;
     }
     await flushCorpCardSave({ silent:true });
-    const full = buildCardMasterWritePayload(null);
     const allCards = cardMasterAllCards();
     for(const t of targets){
+      const full = buildCardMasterWritePayload(null, cardMasterYearOf(t));   // 그 통합본 파일의 해 행만
       const link = await resolveLinkedPath(cardMasterLinkKey(t.id));
       const snap = (cardMasterSnapAll()[t.id]) || {};
       const firstTime = !Object.keys(snap).length;
@@ -11686,6 +11731,13 @@ const flushCardMasterAutoWrite = debounce(async ()=>{
 const CARD_MASTER_FILESNAP_KEY = 'cardmaster-filesnap-v1';
 function cardMasterFileSnapAll(){ try{ return JSON.parse(localStorage.getItem(CARD_MASTER_FILESNAP_KEY)||'{}')||{}; }catch(e){ return {}; } }
 function cardMasterFileSnapSet(tmplId, v){ const all = cardMasterFileSnapAll(); all[tmplId] = v; try{ localStorage.setItem(CARD_MASTER_FILESNAP_KEY, JSON.stringify(all)); }catch(e){} }
+// 통합본을 다른 파일(예: 새해 파일)로 바꿔 연결하면 예전 파일의 기준(쓴 내용·읽은 내용·하이패스)을 버리고 새 파일을 처음처럼 다룬다 —
+// 예전 기준과 비교하면 새 파일 내용을 "파일에서 고친 것"으로 잘못 보고 법인카드 탭에 넣을 수 있다.
+function resetCardMasterSnaps(tmplId){
+  try{ const a = cardMasterSnapAll(); delete a[tmplId]; cardMasterSnapSave(a); }catch(e){}
+  try{ const b = cardMasterFileSnapAll(); delete b[tmplId]; localStorage.setItem(CARD_MASTER_FILESNAP_KEY, JSON.stringify(b)); }catch(e){}
+  try{ const c = JSON.parse(localStorage.getItem(HIPASS_SIG_KEY)||'{}')||{}; delete c[tmplId]; localStorage.setItem(HIPASS_SIG_KEY, JSON.stringify(c)); }catch(e){}
+}
 // B~Q 16칸 → 비교·반영용 14칸(공급가액·부가세는 금액에서 계산되는 칸이라 뺀다)
 function cardMasterNormBlock(v){
   const t = x => x==null ? '' : String(x).trim();
@@ -11718,22 +11770,26 @@ function parseCardMasterFileSheets(sheets){
   });
   return map;
 }
-function cardForMasterKey(num, l4){
-  return corpCardState.cards.find(c=>{ if(isPrestigeCard(c)) return false; const p = cardParts(cardNumberForMonth(c, num)); return p && p.p4 === l4; });
+// year: 읽은 통합본 파일의 해 — 해마다 나눈 카드 중 그 해 카드로 찾는다.
+function cardForMasterKey(num, l4, year){
+  const yr = Number(year) || new Date().getFullYear();
+  const ym = `${yr}-${String(num).padStart(2,'0')}`;
+  return corpCardState.cards.find(c=>{ if(isPrestigeCard(c) || !corpCardYearOk(c, yr)) return false; const p = cardParts(cardNumberForMonth(c, ym)); return p && p.p4 === l4; });
 }
 function corpCardMonthLabel(card, num){
   return Object.keys(corpCardState.rowsByCard[card.id]||{}).find(l=>monthNumFromLabel(l)===num) || '';
 }
-function appCardMonthNorm(card, num){
+function appCardMonthNorm(card, num, year){
   const label = corpCardMonthLabel(card, num);
-  return corpCardApprovedRows(card, (corpCardState.rowsByCard[card.id]||{})[label]||[]).map(r=>cardMasterNormBlock(corpCardRowToBlock(r)));
+  const rows = ((corpCardState.rowsByCard[card.id]||{})[label]||[]).filter(r=>!year || corpCardRowYear(card, r) === Number(year));
+  return corpCardApprovedRows(card, rows).map(r=>cardMasterNormBlock(corpCardRowToBlock(r)));
 }
 // 통합본 파일 → 법인카드 탭. 파일의 줄을 앱의 행과 "날짜(일)+금액"으로 먼저 짝짓고(승인된 행 우선, 승인 안 된 행도
 // 후보 — 다른 PC가 더 최신 승인내역으로 쓴 줄이 이 PC에선 아직 미승인일 수 있다), 남은 줄은 남은 승인된 행과 순서대로
 // 짝지어(엑셀에서 날짜·금액을 고친 경우) 그 행의 칸만 파일 값으로 고친다. 짝이 없는 파일 줄은 새 행으로 더한다.
 // 파일에 없는 앱 행은 절대 지우지 않는다 — 예전 승인내역을 가진 PC가 쓴 파일엔 새로 승인된 줄이 빠져 있을 수 있어서,
 // 순서대로 덮어쓰던 예전 방식에선 승인내역을 올릴 때마다 그 줄이 법인카드 탭에서 지워졌다. 지우는 건 앱에서만 한다.
-async function applyCardMasterRowsToCard(card, num, normRows){
+async function applyCardMasterRowsToCard(card, num, normRows, fileYear){
   let label = corpCardMonthLabel(card, num);
   if(!label){
     cardMasterSuppressAuto = true;
@@ -11742,10 +11798,13 @@ async function applyCardMasterRowsToCard(card, num, normRows){
   }
   corpCardState.rowsByCard[card.id] = corpCardState.rowsByCard[card.id] || {};
   const existing = corpCardState.rowsByCard[card.id][label] || [];
-  const approvedIds = new Set(corpCardApprovedRows(card, existing).map(r=>r.id));
-  const dated = existing.filter(r=>r.date), undated = existing.filter(r=>!r.date);
+  // 통합본 파일의 해(fileYear)가 오면 그 해 행끼리만 짝짓고, 같은 탭의 다른 해 행(해마다 나누기 전)은 그대로 둔다.
+  const inYear = r => !fileYear || corpCardRowYear(card, r) === Number(fileYear);
+  const otherYear = existing.filter(r=>r.date && !inYear(r));
+  const approvedIds = new Set(corpCardApprovedRows(card, existing.filter(inYear)).map(r=>r.id));
+  const dated = existing.filter(r=>r.date && inYear(r)), undated = existing.filter(r=>!r.date);
   const anyDate = dated[0] || Object.values(corpCardState.rowsByCard[card.id]).flat().find(r=>r && r.date);
-  const year = anyDate ? String(anyDate.date).slice(0,4) : String(new Date().getFullYear());
+  const year = fileYear ? String(fileYear) : anyDate ? String(anyDate.date).slice(0,4) : String(new Date().getFullYear());
   const dayOf = r => Number(String(r.date||'').slice(8,10)) || 0;
   const amtOf = v => Math.abs(Number(v)||0);
   const pool = dated.filter(r=>approvedIds.has(r.id)).concat(dated.filter(r=>!approvedIds.has(r.id)));
@@ -11770,7 +11829,7 @@ async function applyCardMasterRowsToCard(card, num, normRows){
   });
   const kept = dated.filter(r=>approvedIds.has(r.id) && !used.has(r.id)).length;   // 파일엔 없지만 남겨 둔 승인된 행
   const before = approvedIds.size;
-  const merged = dated.map(r=>updated.get(r.id) || r).concat(added);
+  const merged = dated.map(r=>updated.get(r.id) || r).concat(added).concat(otherYear);
   corpCardState.rowsByCard[card.id][label] = merged.sort((a,b)=>String(a.date).localeCompare(String(b.date))).concat(undated);
   normalizeCorpCardEsp(card.id);
   return { label, before, after: before + added.length, added: added.length, kept };
@@ -11786,7 +11845,7 @@ async function rebaseCardMasterFile(tmplId){
     const res = await excelHelperCall('/cardmaster/read', { path: link.path }, 3*60*1000);
     const sigs = {};
     parseCardMasterFileSheets(res.sheets).forEach((v,k)=>{ sigs[k] = JSON.stringify(v); });
-    cardMasterFileSnapSet(tmplId, { mtime: st.mtime, sigs });
+    cardMasterFileSnapSet(tmplId, { mtime: st.mtime, sigs, path: link.path });
   }catch(e){ console.warn('통합본 기준 다시 잡기 실패', e); }
 }
 async function checkCardMasterFileChanges(force){
@@ -11803,14 +11862,16 @@ async function checkCardMasterFileChanges(force){
     for(const t of targets){
       const link = await resolveLinkedPath(cardMasterLinkKey(t.id));
       const st = await excelHelperCall('/filestat', { path: link.path }, 15000);
-      const snap = cardMasterFileSnapAll()[t.id];
+      const yr = cardMasterYearOf(t);   // 이 통합본 파일의 해 — 그 해 카드·행에만 반영
+      const snap0 = cardMasterFileSnapAll()[t.id];
+      const snap = (snap0 && snap0.path && snap0.path !== link.path) ? null : snap0;   // 다른 파일로 바꿔 연결했으면 처음처럼 기준만 잡는다
       if(snap && snap.mtime === st.mtime) continue;
       const res = await excelHelperCall('/cardmaster/read', { path: link.path }, 3*60*1000);
       const fileMap = parseCardMasterFileSheets(res.sheets);
       const sigs = {};
       fileMap.forEach((v,k)=>{ sigs[k] = JSON.stringify(v); });
       if(snap && snap.sigs && !(await refreshApprovalEntriesFromServer(true)).ok) continue;   // 최신 승인내역을 모르면 다음에
-      if(!snap || !snap.sigs){ cardMasterFileSnapSet(t.id, { mtime: st.mtime, sigs }); continue; }   // 처음: 기준만
+      if(!snap || !snap.sigs){ cardMasterFileSnapSet(t.id, { mtime: st.mtime, sigs, path: link.path }); continue; }   // 처음: 기준만
       const changes = [], touchedCards = new Set(), touchedMonths = new Set(), keptMonths = new Set(), blocked = [];
       const keys = new Set([...Object.keys(sigs), ...Object.keys(snap.sigs)]);
       for(const key of keys){
@@ -11818,22 +11879,22 @@ async function checkCardMasterFileChanges(force){
         if(fsig === (snap.sigs[key] || '[]')) continue;          // 파일에서 안 바뀜
         const [numS, l4] = key.split('|'); const num = Number(numS);
         if(HIPASS_CARD_LAST4.includes(l4)) continue;            // 하이패스 카드 줄은 앱 → 파일 한 방향
-        const card = cardForMasterKey(num, l4);
+        const card = cardForMasterKey(num, l4, yr);
         if(!card) continue;
         if(!touchedCards.has(card.id) && !(await refreshCorpCardRowsFromServer(card.id))) continue;   // 최신 내역 위에 반영
-        if(JSON.stringify(appCardMonthNorm(card, num)) === fsig) continue;   // 이미 같음
+        if(JSON.stringify(appCardMonthNorm(card, num, yr)) === fsig) continue;   // 이미 같음
         // 파일 쪽 블록이 비었거나 크게 줄었으면(실수로 지움·양식 바꾸는 중 등) 앱 내역을 자동으로 줄이지 않는다.
-        const appN = appCardMonthNorm(card, num).length, fileN = (fileMap.get(key) || []).length;
+        const appN = appCardMonthNorm(card, num, yr).length, fileN = (fileMap.get(key) || []).length;
         if(appN > 0 && (fileN === 0 || appN - fileN >= 3)){
           blocked.push(`${num}월 카드 ${l4}: 앱 ${appN}건 → 파일 ${fileN}건`);
           continue;
         }
-        const r = await applyCardMasterRowsToCard(card, num, fileMap.get(key) || []);
+        const r = await applyCardMasterRowsToCard(card, num, fileMap.get(key) || [], yr);
         changes.push(`${num}월 카드 ${l4}: ${r.added ? `새 줄 ${r.added}건 추가` : '고친 칸 반영'}${r.kept ? ` · 파일에 없는 ${r.kept}건은 앱에 그대로 둠` : ''}`);
         touchedCards.add(card.id); touchedMonths.add(num);
         if(r.kept) keptMonths.add(num);
       }
-      cardMasterFileSnapSet(t.id, { mtime: st.mtime, sigs });
+      cardMasterFileSnapSet(t.id, { mtime: st.mtime, sigs, path: link.path });
       if(blocked.length) showLedgerToast(`통합본 파일에서 내역이 비었거나 크게 줄어든 곳은 법인카드 탭에 자동 반영하지 않았습니다(앱 내역 보호):\n${blocked.join('\n')}\n정말 지운 것이면 법인카드 탭에서 직접 지워주세요.`, true);
       if(!changes.length) continue;
       cardMasterSuppressAuto = true;
@@ -11841,7 +11902,7 @@ async function checkCardMasterFileChanges(force){
       finally{ cardMasterSuppressAuto = false; }
       // 방금 파일에서 가져온 달은 파일과 같으니 자동 갱신이 다시 쓰지 않게 기억해 둔다.
       // 단, 파일에 빠져 있던 행을 앱에 남겨 둔 달은 파일과 다르므로 다시 써서 파일에도 그 줄을 되돌린다.
-      rememberCardMasterWritten(t.id, buildCardMasterWritePayload(null).filter(m=>touchedMonths.has(m.num) && !keptMonths.has(m.num)));
+      rememberCardMasterWritten(t.id, buildCardMasterWritePayload(null, yr).filter(m=>touchedMonths.has(m.num) && !keptMonths.has(m.num)));
       if(keptMonths.size){ keptMonths.forEach(n=>cardMasterAutoDirty.add(n)); setTimeout(()=>flushCardMasterAutoWrite(), 0); }
       if(typeof recomputeCorpCardMismatches === 'function') recomputeCorpCardMismatches();
       setCardMasterAutoNote(`${new Date().toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'})} 통합본 파일에서 고친 내용 반영 (${changes.length}곳)`);
@@ -11863,9 +11924,9 @@ async function checkCardMasterFileChanges(force){
 const HIPASS_CARD_LAST4 = ['8958','8988','9903','9919','9923','9934','8940'];
 const HIPASS_SIG_KEY = 'cardmaster-hipass-sig-v2';   // v2: 하이패스 블록 찾기 고침 — 모든 달 다시 씀
 let hipassWriteBusy = false;
-function buildHipassPayload(){
+function buildHipassPayload(forYear){
   const byMonth = new Map();
-  const year = new Date().getFullYear();
+  const year = Number(forYear) || new Date().getFullYear();   // 채울 통합본 파일의 해
   (corpCardState.approvalEntries||[]).forEach(a=>{
     const l4 = String(a.cardNoStr||'').replace(/\D/g,'').slice(-4);
     if(!HIPASS_CARD_LAST4.includes(l4)) return;
@@ -11897,11 +11958,11 @@ async function flushHipassToCardMaster(){
   await ensureCardMasterLoaded();
   const targets = corpCardMasterTemplates.filter(t=>getLinkedFile(cardMasterLinkKey(t.id)));
   if(!targets.length) return;
-  const all = buildHipassPayload();
   let sigs = {}; try{ sigs = JSON.parse(localStorage.getItem(HIPASS_SIG_KEY)||'{}')||{}; }catch(e){}
   hipassWriteBusy = true;
   try{
     for(const t of targets){
+      const all = buildHipassPayload(cardMasterYearOf(t));
       const mine = sigs[t.id] || {};
       const months = all.filter(m=>mine[m.num] !== JSON.stringify(m.cards));
       if(!months.length) continue;
@@ -11925,6 +11986,53 @@ async function flushHipassToCardMaster(){
     else if(!(e && e.helperBusy)) showLedgerToast('통합본 하이패스 카드 반영 실패:\n' + linkedFileErrorMessage(e), true);
   }finally{ hipassWriteBusy = false; }
 }
+// ---- 새해 통합본 자동 연결 ----
+// 통합본은 해마다 파일이 따로다("02. 2026 사무실관리카드…" → "02. 2027 사무실관리카드…"). 지난해 통합본이 이 PC에 연결돼 있고
+// 같은 폴더에 이름의 해만 바뀐 새해 파일이 있으면, 그 파일을 새해 통합본으로 등록하고 이 PC에 연결한다.
+// 12월에는 다음 해 파일을 미리 연결해 두어 1월 1일 첫 내역부터 바로 들어가게 한다. 그 해 통합본이 이미 연결돼 있으면 그대로 둔다.
+// 새 파일은 비어 있으므로 "모든 달을 빈 채로 썼다"는 기준을 잡아 둔다 — 그래야 그 해 내역이 생기면(다른 PC에서 넣은 것도)
+// 이 PC에서 직접 고치기를 기다리지 않고 바로 파일에 쓴다.
+const cardMasterAutoLinkTriedAt = {};   // 해 → 새해 파일을 마지막으로 찾아본 시각(아직 없을 때 1분마다 찾지 않게 10분 간격)
+function cardMasterNameYear(name){ const m = String(name||'').match(/(?:^|[^\d])(20\d{2})(?!\d)/); return m ? Number(m[1]) : 0; }
+async function autoLinkNextYearCardMaster(){
+  await ensureCardMasterLoaded();
+  const now = new Date(), yNow = now.getFullYear();
+  const years = now.getMonth() === 11 ? [yNow, yNow+1] : [yNow];
+  const done = [];
+  for(const y of years){
+    const linked = corpCardMasterTemplates.filter(t=>getLinkedFile(cardMasterLinkKey(t.id)));
+    if(linked.some(t=>cardMasterYearOf(t) === y)) continue;
+    const prev = linked.find(t=>cardMasterYearOf(t) === y-1);
+    if(!prev) continue;
+    if(Date.now() - (cardMasterAutoLinkTriedAt[y]||0) < 10*60*1000) continue;
+    cardMasterAutoLinkTriedAt[y] = Date.now();
+    const plink = getLinkedFile(cardMasterLinkKey(prev.id));
+    const oldName = plink.name || String(plink.path||'').split(/[\\\/]/).pop();
+    const name = oldName.replace(new RegExp(`(^|[^\\d])${y-1}(?!\\d)`), (all, pre)=>pre + y);
+    if(!name || name === oldName) continue;   // 파일 이름에 해가 없으면 새해 파일 이름을 알 수 없다
+    const path = String(plink.path||'').replace(/[^\\\/]*$/, '') + name;
+    try{ await excelHelperCall('/filestat', { path }, 15000); }catch(e){ continue; }   // 아직 없거나 도우미가 꺼져 있음 — 10분 뒤 다시
+    // 다른 PC가 같은 해 통합본을 이미 등록해 두었으면 그것에 연결하고, 없으면 새로 등록한다(id를 해로 정해 PC끼리 겹치지 않게).
+    let t = corpCardMasterTemplates.find(x=>!getLinkedFile(cardMasterLinkKey(x.id)) && cardMasterNameYear(x.fileName || x.label) === y);
+    if(!t){
+      t = corpCardMasterTemplates.find(x=>x.id === `auto-${y}`);
+      if(!t){
+        t = { id:`auto-${y}`, label: name.replace(/\.xlsx$/i,''), fileName: name, uploadedAt: new Date().toISOString() };
+        corpCardMasterTemplates.push(t);
+        await saveCardMasterList();
+      }
+    }
+    resetCardMasterSnaps(t.id);
+    setLinkedFile(cardMasterLinkKey(t.id), { path, name });
+    rememberCardMasterWritten(t.id, Array.from({length:12}, (_,i)=>({ num:i+1, cards:[] })));
+    done.push(`${y}년: ${name}`);
+  }
+  if(done.length){
+    showLedgerToast(`새해 통합본을 이 PC에 자동으로 연결했습니다.\n${done.join('\n')}\n그 해 법인카드 내역은 이 파일에 바로 들어갑니다.`);
+    if(state.activeTab === 'cardrecon') renderCardReconMain();
+  }
+  return done;
+}
 // 연결한 PC 파일(O&M 리스트·사무실관리카드 통합본)은 어느 탭을 보고 있든(브라우저가 뒤에 있어도) 1분마다
 // 앱 ↔ 파일을 맞춘다. 다른 PC(도우미 없음)에서 고친 내용도 이 PC가 대신 파일에 쓴다.
 let linkedBgSyncBusy = false;
@@ -11936,6 +12044,7 @@ setInterval(async ()=>{
       try{ await ensureOMListLoaded(); await checkOMFileChanged(); }catch(e){ console.warn('O&M 백그라운드 동기화 실패', e); }
     }
     await ensureCardMasterLoaded();
+    try{ await autoLinkNextYearCardMaster(); }catch(e){ console.warn('새해 통합본 자동 연결 실패', e); }
     if(corpCardMasterTemplates.some(t=>getLinkedFile(cardMasterLinkKey(t.id)))){
       try{
         await ensureCorpCardLoaded();
@@ -11985,6 +12094,7 @@ async function regenerateCardMasterAndDownload(tmplId, onProgress, opts){
   await ensureCorpCardLoaded();
   const tmpl = corpCardMasterTemplates.find(t=>t.id===tmplId);
   if(!tmpl) return;
+  const tmplYear = cardMasterYearOf(tmpl);   // 그 통합본 파일의 해 행만
   await loadXlsxLib(); await loadJSZipLib();
   // PC 파일과 연결해 갱신할 때는 PC 파일의 지금 내용을 바탕으로 채운다(엑셀에서 직접 고친 부분 유지).
   let buf = (opts && opts.baseBuffer) || tmpl.buffer;
@@ -12057,12 +12167,12 @@ async function regenerateCardMasterAndDownload(tmplId, onProgress, opts){
     for(const card of corpCardState.cards){
       doneSteps++;
       if(onProgress) onProgress(doneSteps, totalSteps);
-      if(isPrestigeCard(card)) continue;
-      const parts = cardParts(cardNumberForMonth(card, mnum));
+      if(isPrestigeCard(card) || !corpCardYearOk(card, tmplYear)) continue;
+      const parts = cardParts(cardNumberForMonth(card, `${tmplYear}-${String(mnum).padStart(2,'0')}`));
       if(!parts) continue;
       const matchMonth = await ensureCorpCardMonthExists(card, mnum);
       if(!matchMonth) continue;
-      const rows = (corpCardState.rowsByCard[card.id][matchMonth]||[]).filter(r=>r.date);
+      const rows = (corpCardState.rowsByCard[card.id][matchMonth]||[]).filter(r=>r.date && corpCardRowYear(card, r) === tmplYear);
       if(!rows.length) continue;
       items.push({ last4: parts.p4, entryBlocks: rows.map(corpCardRowToBlock) });
     }
@@ -14287,6 +14397,93 @@ function relinkCorpCardSplit202701(){
     else setLinkedFile(oKey, null);
   });
 }
+// ---- 해마다 카드 나누기 (2027-01-01부터, 해가 바뀔 때마다) ----
+// 법인카드 탭의 달 탭은 "1 월"처럼 연도 없이 하나라서, 그대로 두면 2026년 1월과 2027년 1월 행이 같은 탭에 섞인다.
+// 그래서 새해에 앱을 처음 열 때 카드마다 "지난해 카드"(🗂 이전 카드 상자, yearEnd)와 "올해 카드"(원래 자리, yearFrom)로 나눈다.
+// 재발급 나누기(splitCorpCardReissue202701)와 같은 방식: 지난해 카드는 원래 id 그대로, 올해 카드는 새 id("원래id-y2027").
+// 올해 날짜(YYYY-01-01 이후) 행만 올해 카드로 옮긴다(날짜 없는 행은 지난해 카드에 둔다). 옮긴 행은 지난해 카드의
+// "지운 기록"에 남겨, 예전 상태를 가진 다른 PC가 저장해도 되살아나지 않게 한다. id가 정해져 있어 여러 PC가 해도 같다.
+// 카드 파일 연결은 지난해 카드에 그대로 두고, 올해 카드는 새해 파일을 직접 연결한다. 통합본은 cardMasterYearOf 참고.
+const CORP_CARD_YEAR_SPLIT_FIRST = 2027;
+const corpCardYearNewId = (oldId, y) => `${oldId}-y${y}`;
+const corpCardIsoOf = r => /^\d{4}-\d{2}-\d{2}$/.test(String(r && r.date || '')) ? String(r.date) : '';
+async function splitCorpCardsByYear(){
+  const y = new Date().getFullYear();
+  if(y < CORP_CARD_YEAR_SPLIT_FIRST) return;
+  if(lastLoadMeta[CORP_CARD_LIST_KEY] && lastLoadMeta[CORP_CARD_LIST_KEY].error) return;
+  const from = `${y}-01-01`;
+  const cards = corpCardState.cards;
+  for(const card of cards.slice()){
+    try{
+      if(!card || isPrestigeCard(card) || card.category === 'retired') continue;
+      if(card.yearFrom && Number(card.yearFrom) >= y) continue;   // 이미 올해 카드
+      const newId = corpCardYearNewId(card.id, y);
+      if(cards.some(c=>c.id === newId)) continue;
+      if(corpCardLoadFailed.has(card.id)) continue;               // 내역을 못 읽었으면 다음에
+      const tmpl = corpCardTemplates[card.id];
+      if(!tmpl) continue;
+      const rows = corpCardState.rowsByCard[card.id] || {};
+      const hasOld = Object.values(rows).some(list=>(list||[]).some(r=>{ const d = corpCardIsoOf(r); return d && d < from; }));
+      if(!hasOld) continue;   // 지난해 내역이 없는 카드(올해 새로 만든 카드 등)는 나누지 않는다
+      const newRows = {};
+      Object.entries(rows).forEach(([m, list])=>(list||[]).forEach(r=>{
+        if(!r || !r.id) return;
+        const d = corpCardIsoOf(r);
+        if(d && d >= from) (newRows[m] = newRows[m] || []).push(r);
+      }));
+      // 올해 카드의 달 탭: 1월~이번 달(옮긴 행이 있던 탭도)
+      const now = new Date();
+      const upTo = now.getFullYear() === y ? now.getMonth() + 1 : 12;
+      const labelOf = n => tmpl.months.find(m=>monthNumFromLabel(m)===n) || corpCardMonthLabelLike(tmpl, n);
+      const newMonths = [];
+      for(let k = 1; k <= upTo; k++) newMonths.push(labelOf(k));
+      Object.keys(newRows).forEach(m=>{ if(!newMonths.includes(m)) newMonths.push(m); });
+      newMonths.forEach(m=>{ newRows[m] = newRows[m] || []; });
+      // ① 올해 카드의 양식·내역을 먼저 저장(목록에 올리기 전)
+      await saveCorpCardTemplate(newId, tmpl.buffer, tmpl.fileName, newMonths);
+      corpCardState.rowsByCard[newId] = newRows;
+      const r1 = await saveCorpCardRows(newId);
+      if(r1 && r1.ok === false) throw new Error(r1.reason || '올해 카드 내역을 저장하지 못했습니다');
+      // ② 목록: 올해 카드는 원래 자리, 지난해 카드는 맨 뒤(이전 카드 상자)
+      const { numberHistory, splitFrom, splitTo, retiredFrom, yearEnd, yearSplitTo, yearSplitFrom, ...rest } = card;
+      const newCard = { ...JSON.parse(JSON.stringify(rest)), id: newId, yearFrom: y, yearSplitFrom: card.id };
+      // 올해 안에 번호가 또 바뀌게 적어 둔 이력이 있으면 그것만 넘긴다(1월에 쓰는 번호부터).
+      if(numberHistory && numberHistory.length){
+        const jan = `${y}-01`;
+        const later = numberHistory.filter(h=>h && cardHistYm(h) > jan);
+        if(later.length) newCard.numberHistory = [{ fromMonth:1, fromYm:'0000-01', cardNumber: cardNumberForMonth(card, jan) }].concat(JSON.parse(JSON.stringify(later)));
+      }
+      const idx = cards.indexOf(card);
+      const last4 = digitsOf(card.cardNumber).slice(-4);
+      card.label = `${card.label || last4} (${y - 1})`;
+      card.retiredFrom = card.category || 'personal';
+      card.category = 'retired';
+      card.yearEnd = y - 1;
+      card.yearSplitTo = newId;
+      cards.splice(idx, 1, newCard);
+      cards.push(card);
+      if(corpCardState.activeCardId === card.id) corpCardState.activeCardId = newId;
+      await saveCorpCardList();
+      console.log(`해마다 카드 나눔: ${last4} → ${y}년 카드 (옮긴 행 ${corpCardRowsWithMonth(newRows).length}건)`);
+    }catch(e){ console.warn('해마다 카드 나누기 실패', card && card.label, e); }
+  }
+  // ③ 지난해 카드에 남은(옮긴) 행 빼기 — 다른 PC가 되살린 경우도 여기서 다시 뺀다
+  for(const old of corpCardState.cards.filter(c=>c.yearSplitTo)){
+    try{ await finishCorpCardYearSplit(old); }catch(e){ console.warn('지난해 카드 정리 실패', old.label, e); }
+  }
+}
+async function finishCorpCardYearSplit(old){
+  const nw = corpCardState.cards.find(c=>c.id === old.yearSplitTo);
+  if(!nw || corpCardLoadFailed.has(old.id) || corpCardLoadFailed.has(nw.id)) return;
+  const newIds = new Set(corpCardRowsWithMonth(corpCardState.rowsByCard[nw.id]).map(x=>x.row.id));
+  const rows = corpCardState.rowsByCard[old.id] = corpCardState.rowsByCard[old.id] || {};
+  const dup = corpCardRowsWithMonth(rows).filter(x=>newIds.has(x.row.id));
+  if(!dup.length) return;
+  await recordCorpCardDeletions(old.id, dup, '해마다 카드 나누기 — 올해 카드로 옮김');
+  Object.keys(rows).forEach(m=>{ rows[m] = (rows[m]||[]).filter(r=>!(r && newIds.has(r.id))); });
+  const r = await saveCorpCardRows(old.id);
+  if(r && r.ok === false) console.warn('지난해 카드 내역 저장 미룸', r.reason);
+}
 // 재발급된 카드에 새로 연결한 파일 이름에 그 카드의 번호(끝 4자리) 하나가 들어 있으면 그 번호 — 그 번호로 쓴 달만 그 파일에 넣는다.
 function corpCardFileNumberFromName(card, name){
   if(!card || !(card.numberHistory && card.numberHistory.length)) return '';
@@ -14618,6 +14815,8 @@ async function ensureCorpCardLoadedInner(){
     }
     // 2027-01-01부터 재발급 카드 6장을 이전 카드·새 카드로 나눈다
     try{ await splitCorpCardReissue202701(); }catch(e){ console.warn('이전 카드 나누기 실패', e); }
+    // 해가 바뀌면(2027-01-01부터) 모든 카드를 지난해 카드·올해 카드로 나눈다
+    try{ await splitCorpCardsByYear(); }catch(e){ console.warn('해마다 카드 나누기 실패', e); }
     const activeCard = corpCardState.cards.find(c=>c.id===corpCardState.activeCardId);
     if(activeCard){
       const tmpl = corpCardTemplates[activeCard.id];
@@ -15056,7 +15255,7 @@ function approvalEntriesForCard(cardId){
   if(!card) return [];
   if(!cardParts(card.cardNumber)) return [];
   const list = corpCardState.approvalEntries
-    .filter(a=>cardMatchesApproval(card, a.cardNoStr))
+    .filter(a=>cardMatchesApproval(card, a.cardNoStr) && corpCardYearOk(card, String(a.isoDate||'').slice(0,4)))
     .slice()
     .sort((a,b)=> String(a.isoDate||'').localeCompare(String(b.isoDate||'')));
   approvalForCardCache.byCard.set(cardId, list);
@@ -15349,7 +15548,7 @@ function recomputeCorpCardMismatches(){
   s.mismatchByCard = {};
   s.cards.forEach(card=>{
     if(!cardParts(card.cardNumber)) return;
-    const approvalForCard = s.approvalEntries.filter(a=>cardMatchesApproval(card, a.cardNoStr));
+    const approvalForCard = s.approvalEntries.filter(a=>cardMatchesApproval(card, a.cardNoStr) && corpCardYearOk(card, String(a.isoDate||'').slice(0,4)));
     if(!approvalForCard.length) return;
     // 승인내역을 아직 안 올린 달까지 통째로 "승인내역 없음"으로 빨갛게
     // 칠하면 안 되니, 실제로 승인내역이 있는 달(YYYY-MM)의 행만 대사
@@ -17879,7 +18078,7 @@ async function renderCorpCardMainInner(){
       </div>
     </div>
     ${!activeCard ? `<div class="empty-side">등록된 카드가 없습니다. "+ 카드 추가"로 카드별 관리대장 엑셀을 올려주세요.</div>` : !tmpl ? `<div class="empty-side">이 카드의 양식 파일을 다시 올려주세요.</div>` : `
-    <div style="font-size:12px; color:var(--muted); margin-bottom:10px;">카드번호: ${escapeHtml(activeCard.cardNumber)}${activeCard.splitTo ? ` <span style="color:var(--gold);">(이전 카드 — 2026년 12월부터 새 카드 ${escapeHtml(digitsOf((corpCardState.cards.find(c=>c.id===activeCard.splitTo)||{}).cardNumber).slice(-4))}로 바뀜)</span>` : ''}${activeCard.splitFrom ? ` <span style="color:var(--muted);">(2026년 12월 재발급 — 그 전 내역은 🗂 이전 카드 ${escapeHtml(digitsOf((corpCardState.cards.find(c=>c.id===activeCard.splitFrom)||{}).cardNumber).slice(-4))})</span>` : ''}${(activeCard.numberHistory||[]).length > 1 ? ` <span title="달마다 그 달에 쓰던 번호로 관리대장·사용내역서·통합본이 만들어집니다.">(${activeCard.numberHistory.slice().sort((a,b)=>a.fromMonth-b.fromMonth).map(h=>`${h.fromMonth}월~ ${escapeHtml(String(h.cardNumber).slice(-4))}`).join(' → ')})</span>` : ''}${isAdminUser ? ` <button id="corpCardEditNumberBtn" title="카드가 재발급돼 번호가 바뀌었을 때 고칩니다(카드 버튼에는 끝 4자리가 표시됩니다)." style="font-size:11px; padding:2px 8px; border-radius:5px; border:1px solid var(--line); background:transparent; color:var(--sky); cursor:pointer; margin-left:2px;">수정</button>` : ''} · 버튼 이름: ${escapeHtml(activeCard.label||'')}${isAdminUser ? ` <button id="corpCardEditLabelBtn" title="카드 버튼에 보이는 이름을 고칩니다." style="font-size:11px; padding:2px 8px; border-radius:5px; border:1px solid var(--line); background:transparent; color:var(--sky); cursor:pointer; margin-left:2px;">수정</button>` : ''} · 사용자: ${escapeHtml((activeCard.assignedTo||[]).join('·') || '(없음)')}${isAdminUser ? ` <button id="corpCardEditOwnerBtn" title="카드 버튼 아래에 보이는 사용자(담당자) 이름을 고칩니다. 개인불출카드는 이 이름의 사용자에게 보입니다." style="font-size:11px; padding:2px 8px; border-radius:5px; border:1px solid var(--line); background:transparent; color:var(--sky); cursor:pointer; margin-left:2px;">수정</button>` : ''} · 양식 파일: ${escapeHtml(tmpl.fileName)}</div>
+    <div style="font-size:12px; color:var(--muted); margin-bottom:10px;">카드번호: ${escapeHtml(activeCard.cardNumber)}${activeCard.splitTo ? ` <span style="color:var(--gold);">(이전 카드 — 2026년 12월부터 새 카드 ${escapeHtml(digitsOf((corpCardState.cards.find(c=>c.id===activeCard.splitTo)||{}).cardNumber).slice(-4))}로 바뀜)</span>` : ''}${activeCard.splitFrom ? ` <span style="color:var(--muted);">(2026년 12월 재발급 — 그 전 내역은 🗂 이전 카드 ${escapeHtml(digitsOf((corpCardState.cards.find(c=>c.id===activeCard.splitFrom)||{}).cardNumber).slice(-4))})</span>` : ''}${activeCard.yearSplitTo ? ` <span style="color:var(--gold);">(${escapeHtml(String(activeCard.yearEnd||''))}년 카드 — 그 뒤 내역은 새해 카드에 있습니다)</span>` : ''}${activeCard.yearSplitFrom ? ` <span style="color:var(--muted);">(${escapeHtml(String(activeCard.yearFrom||''))}년 카드 — 그 전 내역은 🗂 이전 카드에 있습니다)</span>` : ''}${(activeCard.numberHistory||[]).length > 1 ? ` <span title="달마다 그 달에 쓰던 번호로 관리대장·사용내역서·통합본이 만들어집니다.">(${activeCard.numberHistory.slice().sort((a,b)=>a.fromMonth-b.fromMonth).map(h=>`${h.fromMonth}월~ ${escapeHtml(String(h.cardNumber).slice(-4))}`).join(' → ')})</span>` : ''}${isAdminUser ? ` <button id="corpCardEditNumberBtn" title="카드가 재발급돼 번호가 바뀌었을 때 고칩니다(카드 버튼에는 끝 4자리가 표시됩니다)." style="font-size:11px; padding:2px 8px; border-radius:5px; border:1px solid var(--line); background:transparent; color:var(--sky); cursor:pointer; margin-left:2px;">수정</button>` : ''} · 버튼 이름: ${escapeHtml(activeCard.label||'')}${isAdminUser ? ` <button id="corpCardEditLabelBtn" title="카드 버튼에 보이는 이름을 고칩니다." style="font-size:11px; padding:2px 8px; border-radius:5px; border:1px solid var(--line); background:transparent; color:var(--sky); cursor:pointer; margin-left:2px;">수정</button>` : ''} · 사용자: ${escapeHtml((activeCard.assignedTo||[]).join('·') || '(없음)')}${isAdminUser ? ` <button id="corpCardEditOwnerBtn" title="카드 버튼 아래에 보이는 사용자(담당자) 이름을 고칩니다. 개인불출카드는 이 이름의 사용자에게 보입니다." style="font-size:11px; padding:2px 8px; border-radius:5px; border:1px solid var(--line); background:transparent; color:var(--sky); cursor:pointer; margin-left:2px;">수정</button>` : ''} · 양식 파일: ${escapeHtml(tmpl.fileName)}</div>
     ${(() => {
       const pending = unrecordedSummaryAll();
       if(!pending.length) return `<div style="font-size:12px; color:var(--pos); margin-bottom:12px;">✅ 모든 카드의 승인내역이 리스트에 다 적혀 있습니다. <span style="color:var(--muted);">(${escapeHtml(corpCardSummaryFromLabel())} 확인)</span></div>`;
@@ -24575,7 +24774,7 @@ fbAuth.onAuthStateChanged(async (user) => {
 $ErrorActionPreference = 'Stop'
 $Port = 39217
 $AllowedOrigin = '__ALLOWED_ORIGIN__'
-$Version = '72'
+$Version = '73'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -24793,15 +24992,28 @@ function Get-BackupRoot(){
   try { [void](New-Item -ItemType Directory -Force -Path $BackupRootWanted -ErrorAction Stop); return $BackupRootWanted } catch {}
   return (Join-Path $env:LOCALAPPDATA 'ExcelHelper\backup')
 }
-# 덮어쓰기 전에 원본을 사본 폴더에 복사해 둔다 — 최근 50개만 남긴다.
-function Backup-File([string]$path){
+# 사본 이름: "원래이름_사본_yyyyMMdd_HHmmss.확장자" (2026-12-07, 사본모음 규칙에 맞춤)
+function Get-BackupName([string]$path){
+  return [IO.Path]::GetFileNameWithoutExtension($path) + '_사본_' + (Get-Date -Format 'yyyyMMdd_HHmmss') + [IO.Path]::GetExtension($path)
+}
+# 같은 원본의 사본인지(예전 이름 "원래이름_yyyyMMdd_HHmmss" 도 포함)
+function Test-BackupOf([string]$fileName, [string]$base){
+  return $fileName -match ('^' + [regex]::Escape($base) + '_(사본_)?\d{8}_\d{6}')
+}
+# 원본마다 최근 50개만 남긴다. 이 PC의 사본모음(찬호용)은 감시꺼짐알림\사본정리.ps1 이 하루 한 번
+# 원본마다 최근 50개만 남기고 나머지를 휴지통으로 보내므로 여기서는 지우지 않는다.
+function Limit-Backups([string]$dir, [string]$base){
+  if((Get-BackupRoot) -eq $BackupRootWanted){ return }
+  Get-ChildItem -LiteralPath $dir -File | Where-Object { Test-BackupOf $_.Name $base } | Sort-Object LastWriteTime -Descending | Select-Object -Skip 50 | Remove-Item -Force -ErrorAction SilentlyContinue
+}
+# 덮어쓰기 전에 원본을 사본 폴더\$sub 에 복사해 둔다.
+function Backup-File([string]$path, [string]$sub = '업무효율화앱'){
   if(-not (Test-Path -LiteralPath $path)){ return $null }
-  $dir = Get-BackupRoot
+  $dir = Join-Path (Get-BackupRoot) $sub
   [void](New-Item -ItemType Directory -Force -Path $dir)
-  $name = [IO.Path]::GetFileNameWithoutExtension($path) + '_' + (Get-Date -Format 'yyyyMMdd_HHmmss') + [IO.Path]::GetExtension($path)
-  $dest = Join-Path $dir $name
+  $dest = Join-Path $dir (Get-BackupName $path)
   Copy-Item -LiteralPath $path -Destination $dest -Force
-  Get-ChildItem -LiteralPath $dir -File | Sort-Object LastWriteTime -Descending | Select-Object -Skip 50 | Remove-Item -Force -ErrorAction SilentlyContinue
+  Limit-Backups $dir ([IO.Path]::GetFileNameWithoutExtension($path))
   return $dest
 }
 # 앱이 만든 파일 내용(bytes)으로 그 파일을 통째로 바꾼다. 엑셀에 열려 있으면 잠깐 닫고
@@ -25193,7 +25405,7 @@ function Handle-SagupWrite($body){
     $openedHere = $true
   }
   try {
-    Backup-FileThrottled $path '실적리스트' 30   # 쓰기 전 원본 사본(30분에 한 번)
+    Backup-FileThrottled $path '사급실적리스트' 30   # 쓰기 전 원본 사본(30분에 한 번)
     $wb = Ensure-Writable $xl $wb $path; $xl = App-Of $wb $xl
     $ws = $null; foreach($s in $wb.Worksheets){ if([string]$s.Name -eq [string]$body.sheet){ $ws = $s } }
     if(-not $ws){ throw """$($body.sheet)"" 시트를 찾지 못했습니다." }
@@ -25377,19 +25589,19 @@ function Handle-OMListWrite($body){
 # 정해진 수식 열은 정확한 수식으로 다시 써 넣는다. 같은 고객명이 여러 행이면 건너뛴다.
 # 새 행이 이름정의(정산데이터) 범위 밖이면 범위를 넓힌다(다른 시트 VLOOKUP이 새 행을 찾도록).
 # 자동으로 자주 쓰는 파일은 쓸 때마다 백업하면 금방 차서, 같은 파일은 정해진 간격(분)마다 한 번만
-# 사본을 남긴다. 사본은 %LOCALAPPDATA%\ExcelHelper\backup\<폴더>에 최근 100개까지.
+# 사본을 남긴다. 사본은 사본모음\<폴더>에 "원래이름_사본_yyyyMMdd_HHmmss" 로, 원본마다 최근 50개까지.
 function Backup-FileThrottled([string]$path, [string]$sub, [int]$minutes){
   try {
     if(-not (Test-Path -LiteralPath $path)){ return }
     $dir = Join-Path (Get-BackupRoot) $sub
     [void](New-Item -ItemType Directory -Force -Path $dir)
     $base = [IO.Path]::GetFileNameWithoutExtension($path)
-    $recent = Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.Name.StartsWith($base + '_') -and $_.LastWriteTime -gt (Get-Date).AddMinutes(-$minutes) } | Select-Object -First 1
+    $recent = Get-ChildItem -LiteralPath $dir -File | Where-Object { (Test-BackupOf $_.Name $base) -and $_.LastWriteTime -gt (Get-Date).AddMinutes(-$minutes) } | Select-Object -First 1
     if($recent){ return }
-    $dest = Join-Path $dir ($base + '_' + (Get-Date -Format 'yyyyMMdd_HHmmss') + [IO.Path]::GetExtension($path))
+    $dest = Join-Path $dir (Get-BackupName $path)
     Copy-Item -LiteralPath $path -Destination $dest -Force
     (Get-Item -LiteralPath $dest).LastWriteTime = Get-Date
-    Get-ChildItem -LiteralPath $dir -File | Sort-Object LastWriteTime -Descending | Select-Object -Skip 100 | Remove-Item -Force -ErrorAction SilentlyContinue
+    Limit-Backups $dir $base
     Log "백업: $dest"
   } catch { Log "백업 실패: $($_.Exception.Message)" }
 }
@@ -25858,7 +26070,7 @@ function Handle-CardMasterAlignLayout($body){
       foreach($p in $plan){ $rep += "$(Get-ColLetter $p[0])열에 '$($p[1])' 열 끼워 넣기" }
       return @{ ok=$true; changed=$false; dryRun=$true; report=$rep }
     }
-    Backup-File $path | Out-Null
+    Backup-File $path '통합본' | Out-Null
     $wb = Ensure-Writable $xl $wb $path; $xl = App-Of $wb $xl
     $dst = Find-MonthSheetForNum $wb ([int]$body.to); $src = Find-MonthSheetForNum $wb ([int]$body.from)
     $rep = @()
