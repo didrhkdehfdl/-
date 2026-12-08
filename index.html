@@ -4871,7 +4871,7 @@ function renderSalesMain(){
       <input class="case-title-input" id="titleInput" value="${escapeHtml(c.title)}" placeholder="제목 (예: ${String(new Date().getFullYear()).slice(2)}년 주택용 사급태양광 - 최석관 영업비 정산의 건)">
     </div>
     <div class="field-grid">
-      <div class="field"><label>문서번호</label><input id="f-docNo" value="${escapeHtml(c.docNo)}" placeholder="GSP-${new Date().getFullYear()}-000"></div>
+      <div class="field"><label style="display:flex; align-items:center; justify-content:space-between; gap:6px;">문서번호<button id="docNoReserveBtn" type="button" title="기안지 문서번호 대장(한글)에 이 건 제목으로 한 줄을 적고 다음 번호를 받습니다 (엑셀 도우미 필요)" style="font-size:11px; padding:2px 8px; border-radius:5px; border:1px solid var(--sky); background:transparent; color:var(--sky); cursor:pointer;">📄 대장에서 받기</button></label><input id="f-docNo" value="${escapeHtml(c.docNo)}" placeholder="GSP-${new Date().getFullYear()}-000"></div>
       <div class="field"><label>프로젝트</label><input id="f-project" value="${escapeHtml(c.project)}"></div>
       <div class="field"><label>담당 영업자(수령인)</label><input id="f-agentName" value="${escapeHtml(c.agentName)}" placeholder="예: 최석관"></div>
       <div class="field"><label>기본 법인(신규행에 자동입력)</label><input id="f-defaultCorp" value="${escapeHtml(c.defaultCorp)}"></div>
@@ -4958,6 +4958,7 @@ function renderSalesMain(){
   };
   bind('titleInput', 'title', true);
   bind('f-docNo','docNo');
+  { const b = document.getElementById('docNoReserveBtn'); if(b) b.addEventListener('click', ()=>reserveSalesDocNo(c)); }
   bind('f-project','project');
   document.getElementById('f-agentName').addEventListener('input', (e)=>{
     c.agentName = e.target.value;
@@ -16246,7 +16247,7 @@ async function excelHelperCall(route, body, timeoutMs){
 const EXCEL_HELPER_ROUTE_LABELS = {
   '/cardmaster/write':'사무실관리카드 통합본 갱신', '/cardmaster/hipass':'통합본 하이패스 카드 반영', '/cardmaster/read':'통합본 읽기',
   '/cardmaster/carmap':'통합본 차량매핑', '/cardmaster/alignlayout':'통합본 양식 맞추기', '/omlist/write':'O&M 리스트 엑셀 반영',
-  '/sagup/write':'사급 실적리스트 엑셀 반영', '/profitledger/write':'사급 건별 정산 엑셀 반영', '/corpcard/write':'법인카드 PC 파일 저장',
+  '/sagup/write':'사급 실적리스트 엑셀 반영', '/docno/reserve':'문서번호 대장(한글)에서 번호 받기', '/profitledger/write':'사급 건별 정산 엑셀 반영', '/corpcard/write':'법인카드 PC 파일 저장',
   '/corpcard/reportpdf':'사용내역서 PDF 만들기', '/readvalues':'엑셀 파일 읽기', '/read':'엑셀 파일 읽기', '/write':'엑셀 파일 저장',
   '/prestige/write':'품위유지비 엑셀 반영', '/pick':'파일 선택 창', '/latestfile':'최신 파일 찾기',
 };
@@ -22592,7 +22593,43 @@ function updateSalesBankWarn(c){
 const SALES_PENDING_DISMISS_KEY = 'sales-pending-dismissed-v1';
 const SALES_PENDING_NO_AGENT = /^(사무실|회사|본사|직영|없음|-)$/;
 const salesPending = { files: null, dirs: [], at: 0, error: '', scanning: false, casesReady: false, dismissed: null, open: true };
-function salesDraftDirFor(year){ return `W:\\0.공통자료\\4. 기안서 및 보고서\\${year}\\기안서`; }
+// ---- 문서번호 대장(한글)에서 번호 받기 (2026-12-08) ----
+// 엑셀 도우미 v74 의 /docno/reserve 가 W:\…\YYYY\1.기안지 문서번호 발행(YYYY년).hwp 의 마지막 번호 아래 빈 줄에
+// 번호·날짜·작성자·제목을 적고 저장한 뒤 번호를 돌려준다. 같은 제목이 대장에 이미 있으면 새로 적지 않고 그 번호를 준다.
+// 대장의 작성자는 늘 박찬호(사용자 요청). 기안서의 작성자/직급 칸(김동주 선임)과는 별개.
+const DOCNO_HELPER_MIN = 74;
+const DOCNO_LEDGER_AUTHOR = '박찬호';
+function docNoLedgerDirFor(year){ return `W:\\0.공통자료\\4. 기안서 및 보고서\\${year}`; }
+async function reserveSalesDocNo(c){
+  const title = String(c.title || computeAutoTitle(c) || '').replace(/^'/,'').replace(/\s+/g,' ').trim();
+  if(!title){ alert('제목을 먼저 넣어 주세요. 대장에 이 제목으로 적습니다.'); return; }
+  const now = new Date();
+  const year = now.getFullYear();
+  const cur = String(c.docNo||'').trim();
+  await checkExcelHelper();
+  if(!excelHelperRunning){ alert('엑셀 도우미가 꺼져 있습니다. 카드관리 탭에서 받은 excel-helper.cmd 를 실행한 뒤 다시 눌러 주세요.'); return; }
+  if(excelHelperVersion < DOCNO_HELPER_MIN){ alert(`엑셀 도우미가 예전 버전(v${excelHelperVersion})입니다. 앱이 자동으로 새 버전(v${DOCNO_HELPER_MIN} 이상)으로 바꾸는 중이니 잠시 뒤 다시 눌러 주세요.\n계속 안 되면 카드관리 탭의 "⬇ 엑셀 도우미 내려받기"로 새로 받아 실행해 주세요.`); return; }
+  const msg = `${/^GSP-\d{4}-\d{3,}$/.test(cur) ? `이미 문서번호(${cur})가 들어 있습니다.\n\n` : ''}기안지 문서번호 대장(한글)에 아래 내용으로 한 줄을 적고 다음 번호를 받습니다.\n\n작성자: ${DOCNO_LEDGER_AUTHOR}\n제목: ${title}\n\n· 대장에 같은 제목이 이미 있으면 새로 적지 않고 그 번호를 가져옵니다.\n· 대장을 누가 열어 두었으면 적지 않습니다.\n\n진행할까요?`;
+  if(!confirm(msg)) return;
+  const btn = document.getElementById('docNoReserveBtn');
+  if(btn){ btn.disabled = true; btn.textContent = '받는 중…'; }
+  try{
+    const r = await excelHelperCall('/docno/reserve', { dir: docNoLedgerDirFor(year), year, title, author: DOCNO_LEDGER_AUTHOR,
+      date: `${now.getMonth()+1}월${String(now.getDate()).padStart(2,'0')}일` }, 300000);
+    c.docNo = r.docNo;
+    persistCase(c);
+    if(activeCase === c){
+      const inp = document.getElementById('f-docNo'); if(inp) inp.value = r.docNo;
+      refreshDocsOnly();
+    }
+    showLedgerToast(r.existing ? `대장에 같은 제목이 이미 있어 그 번호를 가져왔습니다: ${r.docNo}` : `문서번호 ${r.docNo} 를 받아 대장에 적었습니다.\n(작성자 ${DOCNO_LEDGER_AUTHOR} · ${title})`);
+  }catch(err){
+    showLedgerToast('문서번호를 받지 못했습니다: ' + err.message, true);
+  }finally{
+    const b = document.getElementById('docNoReserveBtn');
+    if(b){ b.disabled = false; b.textContent = '📄 대장에서 받기'; }
+  }
+}function salesDraftDirFor(year){ return `W:\\0.공통자료\\4. 기안서 및 보고서\\${year}\\기안서`; }
 // 고객명에서 찾을 이름들: "임병순(박인숙)" → 임병순·박인숙, "이민복 / 최원회"·"이현주, 오길식" → 두 사람 각각
 function salesNameTokens(customer){
   const out = [];
@@ -25063,7 +25100,7 @@ fbAuth.onAuthStateChanged(async (user) => {
 $ErrorActionPreference = 'Stop'
 $Port = 39217
 $AllowedOrigin = '__ALLOWED_ORIGIN__'
-$Version = '73'
+$Version = '74'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -25872,6 +25909,285 @@ function Handle-OMListWrite($body){
   }
 }
 
+# ---- 문서번호 받기 (v74, 2026-12-08): 기안지 문서번호 대장(한글 .hwp)에 한 줄을 적고 다음 번호를 받는다 ----
+# 한글을 다루는 일은 아래 $DocNoWorker(찬호용\문서번호대장\문서번호받기.ps1 과 같은 내용)를 따로 PowerShell 로 돌려
+# 4분까지 기다린다(한글이 멈춰도 도우미는 멈추지 않게). 대장이 다른 곳에서 열려 있으면 쓰지 않는다.
+# 한글이 띄우는 "접근 허용" 확인 창은 일꾼이 자기가 띄운 한글 것만 자동으로 누른다(보안 모듈 없이 쓰기로 함).
+$DocNoWorker = @'
+# 기안지 문서번호 대장(한글 .hwp)에서 다음 문서번호를 받아 한 줄을 적는다. (2026-12-08)
+#  대장: W:\0.공통자료\4. 기안서 및 보고서\YYYY\1.기안지 문서번호 발행(YYYY년).hwp
+#        표 칸: 문서번호 / 작성일자 / 작성자 / 제목 / 비고
+#  하는 일
+#   1. 대장이 다른 곳(다른 사람 한글)에서 열려 있으면 쓰지 않고 멈춘다 (나중에 그 사람이 저장하면 이 줄이 지워질 수 있어서).
+#   2. 한글을 화면에 띄우지 않고 열어, 올해(GSP-YYYY-) 번호 중 가장 큰 번호 + 1 을 정한다.
+#      같은 제목이 이미 대장에 있으면 새로 적지 않고 그 번호를 돌려준다 (두 번 눌러도 번호가 두 개 생기지 않게).
+#   3. 쓰기 전에 대장 사본을 사본모음\문서번호대장 에 남긴다.
+#   4. 마지막 번호 바로 아래 빈 줄에 번호·날짜(12월08일)·작성자·제목을 적고 저장한다. 빈 줄이 없으면 줄을 하나 늘린다.
+#   5. 다시 열어 제대로 들어갔는지, 문서보안(DocuRay)이 그대로인지 확인한다. 아니면 사본으로 되돌리고 오류.
+#  결과: JSON 한 줄 { ok, docNo, existing, lastNo, backup, error }  (-결과 파일에도 씀)
+#  이 파일은 혼자 한글을 다루므로, 부르는 쪽이 따로 프로세스로 띄우고 시간 제한(약 2분)을 두고 기다린다.
+#  같은 내용이 업무효율화 앱의 엑셀 도우미(index.html 안 DOCNO_WORKER)에도 들어 있다. 고칠 때 둘 다 고친다.
+param(
+    [Parameter(Mandatory)][string]$대장,
+    [Parameter(Mandatory)][string]$제목,
+    [string]$작성자 = '박찬호',
+    [string]$날짜 = '',          # 비우면 오늘 (예: 12월08일)
+    [int]$연도 = 0,              # 비우면 오늘 해
+    [string]$사본폴더 = 'C:\Users\여분\Downloads\찬호용\엑셀 자동갱신 전 사본모음\문서번호대장',
+    [string]$결과 = '',
+    [switch]$미리보기,            # 번호만 보고 쓰지 않음
+    [switch]$무인                 # 예약작업에서 부름 (지금은 동작 차이 없음, 기록용)
+)
+$ErrorActionPreference = 'Stop'
+$오늘 = Get-Date
+if (-not $연도) { $연도 = $오늘.Year }
+if (-not $날짜) { $날짜 = '{0}월{1:00}일' -f $오늘.Month, $오늘.Day }
+$out = [ordered]@{ ok = $false; docNo = ''; existing = $false; lastNo = ''; backup = ''; error = ''; clicks = 0 }
+
+function Norm([string]$s) { ([string]$s -replace '\s+', ' ').Trim() }
+function Read-HwpLines($h) {
+    $t = [string]$h.GetTextFile('UNICODE', '')
+    return , @($t -split "`r?`n")
+}
+function Find-Rows([string[]]$lines, [int]$y) {
+    $rows = @()
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $m = [regex]::Match($lines[$i].Trim(), "^GSP-$y-(\d{1,4})$")
+        if ($m.Success) { $rows += [pscustomobject]@{ i = $i; no = $lines[$i].Trim(); n = [int]$m.Groups[1].Value; width = $m.Groups[1].Value.Length; title = $(if ($i + 3 -lt $lines.Count) { Norm $lines[$i + 3] } else { '' }) } }
+    }
+    return , $rows
+}
+function Test-DocuRay([string]$p) {
+    try { $fs = [IO.File]::Open($p, 'Open', 'Read', 'ReadWrite'); try { $b = New-Object byte[] 11; [void]$fs.Read($b, 0, 11) } finally { $fs.Close() }; return ([Text.Encoding]::ASCII.GetString($b) -eq 'BMS DocuRay') } catch { return $false }
+}
+# 한글 "접근 허용" 확인 창 자동 누르기 (2026-12-08, 보안 모듈 없이 쓰기로 함 — 사용자 결정)
+#  한글은 다른 프로그램이 한글로 파일을 열거나 저장할 때마다 "…접근하려는 시도가 있습니다" 창(WPF)을 띄운다.
+#  이 프로그램이 대장을 열려고 띄운 한글(프로세스 번호로 구분)에서 뜬 창의 "접근 허용(Y)" 단추만 누른다.
+#  (모두 허용·다른 한글·다른 창은 건드리지 않음.) 이 창은 단추 신호(Invoke)·키 입력을 받지 않아 마우스로 누른다:
+#  창을 잠깐 앞으로 가져와 단추 가운데를 누르고, 마우스 위치와 원래 앞에 있던 창을 되돌린다.
+#  누르기 직전에 그 자리의 창이 확인 창인지 확인하고, 아니면 누르지 않고 다시 해 본다.
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+if (-not ('HwpAllowWin' -as [type])) {
+    Add-Type -TypeDefinition @"
+using System; using System.Runtime.InteropServices;
+public static class HwpAllowWin {
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
+  public struct POINT { public int X; public int Y; }
+}
+"@
+}
+[void][HwpAllowWin]::SetProcessDPIAware()
+$script:감시 = [hashtable]::Synchronized(@{ pids = [Collections.ArrayList]::Synchronized((New-Object Collections.ArrayList)); stop = $false; clicks = 0; log = (New-Object Text.StringBuilder) })
+$script:감시ps = [powershell]::Create()
+[void]$script:감시ps.AddScript({
+    param($s)
+    $AE = [Windows.Automation.AutomationElement]; $root = $AE::RootElement
+    $쉼 = @{}
+    while (-not $s.stop) {
+        Start-Sleep -Milliseconds 300
+        foreach ($hp in @($s.pids)) {
+            try {
+                if ($쉼[$hp] -and $쉼[$hp] -gt (Get-Date)) { continue }
+                $cond = New-Object Windows.Automation.PropertyCondition($AE::ProcessIdProperty, [int]$hp)
+                foreach ($w in $root.FindAll([Windows.Automation.TreeScope]::Children, $cond)) {
+                    $btns = @($w.FindAll([Windows.Automation.TreeScope]::Descendants, (New-Object Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [Windows.Automation.ControlType]::Button))))
+                    $names = @($btns | ForEach-Object { $_.Current.Name })
+                    # 한글 접근 확인 창: 네 단추가 다 있어야 함
+                    if (-not (($names -contains '접근 허용(Y)') -and ($names -contains '허용 안 함(A)') -and ($names -contains '모두 안 함(C)'))) { continue }
+                    $b = $btns | Where-Object { $_.Current.Name -eq '접근 허용(Y)' } | Select-Object -First 1
+                    $dlg = [IntPtr]$w.Current.NativeWindowHandle
+                    # 누른 뒤 한글이 파일을 푸는 동안(10초 남짓) 같은 창이 그대로 보이므로 같은 창은 다시 누르지 않음
+                    if ($쉼["w$dlg"] -and $쉼["w$dlg"] -gt (Get-Date)) { continue }
+                    $r = $b.Current.BoundingRectangle
+                    $pt = New-Object HwpAllowWin+POINT; $pt.X = [int]($r.X + $r.Width / 2); $pt.Y = [int]($r.Y + $r.Height / 2)
+                    $앞 = [HwpAllowWin]::GetForegroundWindow()
+                    $old = New-Object HwpAllowWin+POINT; [void][HwpAllowWin]::GetCursorPos([ref]$old)
+                    [HwpAllowWin]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero); [HwpAllowWin]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)   # Alt — 앞으로 가져오기 허용
+                    [void][HwpAllowWin]::SetForegroundWindow($dlg); [void][HwpAllowWin]::BringWindowToTop($dlg)
+                    Start-Sleep -Milliseconds 150
+                    $at = [HwpAllowWin]::GetAncestor([HwpAllowWin]::WindowFromPoint($pt), 2)
+                    if ($at -ne $dlg) { [void]$s.log.AppendLine("누르지 않음: 단추 자리에 다른 창이 있음"); $쉼[$hp] = (Get-Date).AddMilliseconds(700); continue }
+                    [void][HwpAllowWin]::SetCursorPos($pt.X, $pt.Y); Start-Sleep -Milliseconds 40
+                    [HwpAllowWin]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [HwpAllowWin]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+                    Start-Sleep -Milliseconds 60
+                    [void][HwpAllowWin]::SetCursorPos($old.X, $old.Y)
+                    if ($앞 -ne [IntPtr]::Zero -and $앞 -ne $dlg) { [void][HwpAllowWin]::SetForegroundWindow($앞) }
+                    $s.clicks++
+                    [void]$s.log.AppendLine("접근 허용 누름 (한글 $hp)")
+                    $쉼[$hp] = (Get-Date).AddSeconds(1)
+                    $쉼["w$dlg"] = (Get-Date).AddSeconds(30)
+                }
+            } catch { [void]$s.log.AppendLine("감시 오류: $($_.Exception.Message)") }
+        }
+    }
+}).AddArgument($script:감시)
+$script:감시핸들 = $script:감시ps.BeginInvoke()
+function Stop-감시 { if ($script:감시ps) { $script:감시.stop = $true; try { [void]$script:감시ps.EndInvoke($script:감시핸들) } catch {}; $script:감시ps.Dispose(); $script:감시ps = $null } }
+
+$script:모듈됨 = $false
+function Open-Hwp([string]$p) {
+    $전 = @(Get-Process Hwp -ErrorAction SilentlyContinue | ForEach-Object Id)
+    $h = New-Object -ComObject HWPFrame.HwpObject
+    Get-Process Hwp -ErrorAction SilentlyContinue | Where-Object { $전 -notcontains $_.Id } | ForEach-Object { [void]$script:감시.pids.Add($_.Id) }
+    # 한컴 보안 모듈이 나중에 등록되면 그것을 씀(확인 창이 아예 안 뜸)
+    try {
+        $dll = (Get-ItemProperty 'HKCU:\Software\HNC\HwpAutomation\Modules' -ErrorAction Stop).FilePathCheckerModule
+        if ($dll -and (Test-Path -LiteralPath $dll)) { $script:모듈됨 = [bool]$h.RegisterModule('FilePathCheckDLL', 'FilePathCheckerModule') }
+    } catch {}
+    try { $h.XHwpWindows.Item(0).Visible = $false } catch {}
+    if (-not $h.Open($p, 'HWP', 'forceopen:true')) { Close-Hwp $h; throw "대장을 열지 못했습니다 (한글 접근 확인 창에서 허용되지 않았을 수 있음): $p" }
+    return $h
+}
+function Close-Hwp($h) { if ($h) { try { [void]$h.Clear(1) } catch {}; try { $h.Quit() } catch {}; try { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($h) } catch {} } }
+
+$h = $null
+try {
+    if (-not (Test-Path -LiteralPath $대장)) { throw "문서번호 대장 파일이 없습니다: $대장" }
+    $제목 = Norm $제목
+    if (-not $제목) { throw '제목이 비어 있습니다.' }
+    if (-not $미리보기) {
+        try { $fs = [IO.File]::Open($대장, 'Open', 'ReadWrite', 'None'); $fs.Close() }
+        catch { throw '문서번호 대장이 지금 다른 곳(한글)에서 열려 있습니다. 대장을 닫은 뒤 다시 해 주세요.' }
+    }
+    $보안 = Test-DocuRay $대장
+
+    $h = Open-Hwp $대장
+    $lines = Read-HwpLines $h
+    $rows = Find-Rows $lines $연도
+    if (-not $rows.Count) { throw "대장에서 GSP-$연도- 번호를 찾지 못했습니다 (대장 양식이 바뀌었는지 확인해 주세요)." }
+    $same = @($rows | Where-Object { $_.title -eq $제목 })
+    if ($same.Count) {
+        $out.docNo = $same[-1].no; $out.existing = $true; $out.lastNo = ($rows | Sort-Object n | Select-Object -Last 1).no; $out.ok = $true
+        return
+    }
+    $last = $rows | Sort-Object n | Select-Object -Last 1
+    if ($last.i -ne ($rows | Select-Object -Last 1).i) { throw "대장의 마지막 줄 번호($(($rows | Select-Object -Last 1).no))가 가장 큰 번호($($last.no))가 아닙니다. 대장을 확인해 주세요." }
+    $out.lastNo = $last.no
+    $next = "GSP-$연도-" + ($last.n + 1).ToString('D' + [Math]::Max(3, $last.width))
+    $전체 = $lines -join "`n"
+    if (([regex]::Matches($전체, [regex]::Escape($last.no))).Count -ne 1) { throw "대장에 '$($last.no)' 글자가 두 군데 이상 있어 자리를 정하지 못했습니다." }
+    # 마지막 줄(제목 칸) 아래 빈 칸 수 → 빈 줄 수 (한 줄 = 5칸, 첫 빈 칸은 마지막 줄의 비고)
+    $e = 0; for ($k = $last.i + 4; $k -lt $lines.Count -and -not $lines[$k].Trim(); $k++) { $e++ }
+    $빈줄 = [Math]::Floor([Math]::Max(0, $e - 1) / 5)
+    $out.docNo = $next
+    if ($미리보기) { $out.ok = $true; return }
+
+    # 사본
+    [void](New-Item -ItemType Directory -Force -Path $사본폴더)
+    $사본 = Join-Path $사본폴더 ([IO.Path]::GetFileNameWithoutExtension($대장) + '_사본_' + $오늘.ToString('yyyyMMdd_HHmmss') + [IO.Path]::GetExtension($대장))
+    Copy-Item -LiteralPath $대장 -Destination $사본 -Force
+    $out.backup = $사본
+
+    # 마지막 번호 칸으로 가서 아래 줄에 적기
+    $ps = $h.HParameterSet.HFindReplace
+    [void]$h.HAction.GetDefault('RepeatFind', $ps.HSet)
+    $ps.FindString = $last.no; $ps.Direction = 0; $ps.IgnoreMessage = 1; $ps.FindType = 1
+    if (-not $h.HAction.Execute('RepeatFind', $ps.HSet)) { throw "대장에서 '$($last.no)' 칸을 찾지 못했습니다." }
+    [void]$h.Run('Cancel')
+    if ($빈줄 -lt 1) { [void]$h.Run('TableAppendRow') }
+    [void]$h.Run('TableLowerCell')
+    $vals = @($next, $날짜, $작성자, $제목)
+    for ($c = 0; $c -lt $vals.Count; $c++) {
+        if ($c) { [void]$h.Run('TableRightCell') }
+        $it = $h.HParameterSet.HInsertText
+        [void]$h.HAction.GetDefault('InsertText', $it.HSet)
+        $it.Text = $vals[$c]
+        if (-not $h.HAction.Execute('InsertText', $it.HSet)) { throw '대장에 글자를 넣지 못했습니다.' }
+    }
+    $l2 = Read-HwpLines $h          # 넣은 뒤 내용 (보안 모듈이 없을 때는 이것으로 확인 — 다시 열면 확인 창이 또 뜸)
+    $저장전 = (Get-Item -LiteralPath $대장).LastWriteTimeUtc
+    if (-not $h.SaveAs($대장, 'HWP', '')) { throw '대장을 저장하지 못했습니다.' }
+    $다시열기 = $true               # 다시 열어 디스크의 대장으로 확인 (확인 창은 자동으로 누름)
+    Close-Hwp $h; $h = $null
+
+    # 확인: 저장됨, 문서보안, 적은 줄
+    $문제 = ''
+    if ((Get-Item -LiteralPath $대장).LastWriteTimeUtc -le $저장전) { $문제 = '대장이 저장되지 않았습니다' }
+    elseif ($보안 -and -not (Test-DocuRay $대장)) { $문제 = '저장한 대장에 문서보안이 풀렸습니다' }
+    if (-not $문제) {
+        if ($다시열기) {
+            $h = Open-Hwp $대장
+            $l2 = Read-HwpLines $h
+            Close-Hwp $h; $h = $null
+        }
+        $r2 = Find-Rows $l2 $연도
+        $hit = @($r2 | Where-Object { $_.no -eq $next })
+        if ($r2.Count -ne $rows.Count + 1 -or $hit.Count -ne 1) { $문제 = "저장한 대장의 번호 줄 수가 맞지 않습니다 ($($rows.Count) → $($r2.Count))" }
+        else {
+            $j = $hit[0].i
+            if ((Norm $l2[$j + 1]) -ne $날짜 -or (Norm $l2[$j + 2]) -ne $작성자 -or (Norm $l2[$j + 3]) -ne $제목) { $문제 = '저장한 대장의 새 줄 내용이 넣은 것과 다릅니다' }
+        }
+    }
+    if ($문제) {
+        Copy-Item -LiteralPath $사본 -Destination $대장 -Force
+        throw "$문제. 대장을 쓰기 전 상태로 되돌렸습니다."
+    }
+    $out.ok = $true
+}
+catch {
+    $out.ok = $false; $out.error = $_.Exception.Message
+}
+finally {
+    Close-Hwp $h
+    Stop-감시
+    # 이 프로그램이 띄운 한글(-Automation)이 Quit 뒤에도 남는 때가 있어 10초 기다린 뒤 남은 것만 끈다
+    foreach ($hp in @($script:감시.pids)) {
+        try { $pr = Get-Process -Id $hp -ErrorAction Stop; if (-not $pr.WaitForExit(10000)) { Stop-Process -Id $hp -Force -ErrorAction SilentlyContinue } } catch {}
+    }
+    $out.clicks = [int]$script:감시.clicks
+    if ($script:감시.log.Length) { try { [IO.File]::AppendAllText((Join-Path $env:TEMP '문서번호받기_창누름.log'), ('[' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + "]`r`n" + $script:감시.log.ToString()), [Text.Encoding]::UTF8) } catch {} }
+    $json = $out | ConvertTo-Json -Compress
+    if ($결과) { [IO.File]::WriteAllText($결과, $json, (New-Object Text.UTF8Encoding($false))) }
+    $json
+}
+'@
+function Handle-DocNoReserve($body){
+  $year = [int]$body.year
+  if($year -lt 2000){ throw '연도가 없습니다.' }
+  $title = ([string]$body.title -replace '\s+', ' ').Trim()
+  if(-not $title){ throw '제목이 비어 있습니다.' }
+  $dir = [string]$body.dir
+  if(-not (Test-Path -LiteralPath $dir)){ throw "문서번호 대장 폴더를 찾을 수 없습니다: $dir (W: 연결 또는 새해 폴더 확인)" }
+  $ledger = Join-Path $dir ('1.기안지 문서번호 발행(' + $year + '년).hwp')
+  if(-not (Test-Path -LiteralPath $ledger)){
+    $c = @(Get-ChildItem -LiteralPath $dir -File -Filter '*문서번호 발행*.hwp' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike '~*' })
+    if($c.Count -ne 1){ throw "문서번호 대장(.hwp)을 찾지 못했습니다: $dir" }
+    $ledger = $c[0].FullName
+  }
+  $worker = Join-Path $LogDir 'docno_worker.ps1'
+  [IO.File]::WriteAllText($worker, $DocNoWorker, (New-Object Text.UTF8Encoding($true)))
+  $out = Join-Path $LogDir ('docno_' + [guid]::NewGuid().ToString('N') + '.json')
+  $author = ([string]$body.author).Trim(); if(-not $author){ $author = '박찬호' }
+  $q = { param($s) '"' + ([string]$s -replace '"', '') + '"' }
+  $argv = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (& $q $worker), '-대장', (& $q $ledger), '-제목', (& $q $title), '-작성자', (& $q $author),
+            '-연도', [string]$year, '-사본폴더', (& $q (Join-Path (Get-BackupRoot) '문서번호대장')), '-결과', (& $q $out))
+  if($body.date){ $argv += @('-날짜', (& $q $body.date)) }
+  if($body.dryRun){ $argv += '-미리보기' }
+  $before = @(Get-Process Hwp -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+  $p = Start-Process powershell -ArgumentList $argv -PassThru -WindowStyle Hidden
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  while(-not $p.HasExited -and $sw.Elapsed.TotalSeconds -lt 240){ Start-Sleep -Milliseconds 300; Pump-Requests }
+  if(-not $p.HasExited){
+    try { Stop-Process -Id $p.Id -Force } catch {}
+    # 이 일로 새로 뜬, 창 없는 한글만 끈다(사용자가 쓰던 한글은 창 제목이 있음)
+    Get-Process Hwp -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id -and -not $_.MainWindowTitle } | ForEach-Object { try { Stop-Process -Id $_.Id -Force } catch {} }
+    throw '한글이 4분 안에 끝나지 않아 멈췄습니다. 잠시 뒤 다시 해 주세요(도우미 기록: %TEMP%\ExcelHelper\helper.log).'
+  }
+  if(-not (Test-Path -LiteralPath $out)){ throw '문서번호 받기 결과가 없습니다(도우미 기록 확인).' }
+  try { $r = [IO.File]::ReadAllText($out, [Text.Encoding]::UTF8) | ConvertFrom-Json } finally { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
+  if(-not $r.ok){ Log "문서번호 받기 실패: $($r.error)"; return @{ ok=$false; error=[string]$r.error } }
+  Log "문서번호 $($r.docNo)$(if($r.existing){ ' (대장에 이미 있던 줄)' }) — $title"
+  return @{ ok=$true; docNo=[string]$r.docNo; existing=[bool]$r.existing; lastNo=[string]$r.lastNo; backup=[string]$r.backup; ledger=$ledger }
+}
 # ---- 사급 건별 정산(정산데이터 시트): 이윤정산 건을 고객 행에 써 넣는다 ----
 # 앱의 "기록하고 다운로드"와 같은 규칙: 4행 머리글 확인 → C열(고객명)이 같은 행을 찾아 갱신,
 # 없으면 마지막 고객 행 바로 아래 줄에 그 행을 복사해(서식·수식 그대로) 새 고객 행을 만들고
@@ -27327,6 +27643,7 @@ function Handle-Context($ctx){
       '/sagup/write'      { Handle-SagupWrite $body }
       '/profitledger/write' { Handle-ProfitLedgerWrite $body }
       '/omlist/write'     { Handle-OMListWrite $body }
+      '/docno/reserve'    { Handle-DocNoReserve $body }
       '/listfiles'        {
         # 폴더들의 파일 이름 목록(하위 폴더는 보지 않음, 파일은 열지 않음) — O&M 리스트의 AS 증빙 확인용.
         $outDirs = @()
