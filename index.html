@@ -4868,10 +4868,10 @@ function renderSalesMain(){
     </h2>
     ${salesLedgerState.open ? renderSalesLedgerPanel(c) : ''}
     <div class="case-header-row">
-      <input class="case-title-input" id="titleInput" value="${escapeHtml(c.title)}" placeholder="제목 (예: 26년 주택용 사급태양광 - 최석관 영업비 정산의 건)">
+      <input class="case-title-input" id="titleInput" value="${escapeHtml(c.title)}" placeholder="제목 (예: ${String(new Date().getFullYear()).slice(2)}년 주택용 사급태양광 - 최석관 영업비 정산의 건)">
     </div>
     <div class="field-grid">
-      <div class="field"><label>문서번호</label><input id="f-docNo" value="${escapeHtml(c.docNo)}" placeholder="GSP-2026-000"></div>
+      <div class="field"><label>문서번호</label><input id="f-docNo" value="${escapeHtml(c.docNo)}" placeholder="GSP-${new Date().getFullYear()}-000"></div>
       <div class="field"><label>프로젝트</label><input id="f-project" value="${escapeHtml(c.project)}"></div>
       <div class="field"><label>담당 영업자(수령인)</label><input id="f-agentName" value="${escapeHtml(c.agentName)}" placeholder="예: 최석관"></div>
       <div class="field"><label>기본 법인(신규행에 자동입력)</label><input id="f-defaultCorp" value="${escapeHtml(c.defaultCorp)}"></div>
@@ -4883,6 +4883,7 @@ function renderSalesMain(){
       <div class="field"><label>작성자/직급</label><input id="f-preparer" value="${escapeHtml(c.preparer)}" placeholder="예: 김동주 선임"></div>
       <div class="field"><label>회사명 (문서 하단 표기)</label><input id="f-companyName" value="${escapeHtml(c.companyName)}"></div>
     </div>
+    <div id="salesBankWarn" style="display:none; margin-top:8px; font-size:12.5px; line-height:1.6; padding:8px 12px; border-radius:7px; border:1px solid var(--neg); background:rgba(229,62,62,.08); color:var(--neg);"></div>
     <div class="field" style="margin-top:14px;">
       <label>사용모듈별 입금가 설명 (체크한 항목이 기안지 3번 항목에 자동으로 추가됩니다)</label>
       <div id="moduleCheckList" style="display:flex; flex-direction:column; gap:6px; background:var(--panel-2); border:1px solid var(--line); border-radius:7px; padding:10px 12px;">
@@ -4963,10 +4964,30 @@ function renderSalesMain(){
     autoUpdateTitle(c);
     debouncedSave();
     refreshDocsOnly();
+    updateSalesBankWarn(c);
+  });
+  // 영업자를 다른 사람으로 바꾸면(칸을 벗어날 때) 그 영업자의 지난 계좌로 바꾼다 — 모르는 영업자면 남의 계좌가 남지 않게 비운다.
+  document.getElementById('f-agentName').addEventListener('change', async ()=>{
+    await ensureSalesAgentBanksLoaded();
+    if(salesAgentKey(c.agentName) && salesAgentKey(c.agentName) !== salesAgentKey(c.bankAgentKey || c.bankOwner)){
+      if(!salesAgentBankFor(c.agentName)) await ensureSalesCasesLoaded();
+      applySalesAgentBank(c);
+      const o = document.getElementById('f-bankOwner'), a = document.getElementById('f-bankAccount');
+      if(o) o.value = c.bankOwner || ''; if(a) a.value = c.bankAccount || '';
+      debouncedSave(); refreshDocsOnly();
+    }
+    updateSalesBankWarn(c);
   });
   bind('f-defaultCorp','defaultCorp');
   bind('f-bankOwner','bankOwner');
   bind('f-bankAccount','bankAccount');
+  // 계좌를 직접 고치면 그 영업자 계좌로 기억해 두고, 다음 정산부터 자동으로 넣는다.
+  ['f-bankOwner','f-bankAccount'].forEach(id=>{
+    const el = document.getElementById(id);
+    el.addEventListener('input', ()=>{ c.bankAgentKey = salesAgentKey(c.agentName); updateSalesBankWarn(c); });
+    el.addEventListener('change', ()=>{ rememberSalesAgentBank(c); updateSalesBankWarn(c); });
+  });
+  updateSalesBankWarn(c);
   bind('f-requestDate','requestDate');
   bind('f-draftDate','draftDate');
   bind('f-department','department');
@@ -20932,6 +20953,7 @@ function renderUploadMode(){
     </div>
     ${st.loading ? `<div id="importLoadingText" style="color:var(--muted); font-size:13px;">불러오는 중…</div>` : ''}
     ${st.error ? `<div style="color:var(--neg); font-size:13px; margin-bottom:10px;">${escapeHtml(st.error)}</div>` : ''}
+    <div id="salesPendingBox"></div>
     ${st.rows.length ? `
       <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; flex-wrap:wrap; gap:8px;">
         <div style="font-size:12px; color:var(--muted);">
@@ -20980,6 +21002,8 @@ function renderUploadMode(){
 
   document.getElementById('importXlsxFile').addEventListener('change', handleImportFile);
   bindImportLinkedFileButtons();
+  renderSalesPendingBox();
+  scanSalesPending(false);
   const sheetSel = document.getElementById('importSheetSelect');
   if(sheetSel) sheetSel.addEventListener('change', ()=>{
     if(!importState.workbook){
@@ -22477,13 +22501,277 @@ function createProfitCasesFromRows(rows){
   renderMain();
 }
 
+// ---- 영업자 계좌 기억 (2026-12-08) ----
+// 예전에는 새 영업비 정산의 예금주·계좌가 영업자와 상관없이 늘 최석관 님 계좌로 들어가, 다른 영업자 정산도
+// 손으로 안 고치면 최석관 님 계좌로 나갈 뻔했다. 이제 영업자마다 계좌를 기억해 두고(계좌 칸을 고치면 기억),
+// 기억한 게 없으면 지난 정산 건에서 찾고, 그래도 없으면 계좌를 비워 둔다(남의 계좌보다 빈칸이 안전).
+// 최윤규 = 최석관 (같은 사람, 이름만 둘) — 계좌·정산 대기 목록에서 한 사람으로 본다.
+const SALES_AGENT_ALIASES = { '최윤규':'최석관' };
+const SALES_DEFAULT_AGENT = '최석관';
+const SALES_DEFAULT_BANK = { owner:'최석관', account:'농협 356-0375-9216-13 최석관' };
+const SALES_AGENT_BANKS_KEY = 'sales-agent-banks-v1';
+let salesAgentBanks = null;   // { 영업자: { owner, account, at } }
+let salesAgentBanksLoading = null;
+function salesAgentKey(name){
+  const n = String(name||'').replace(/\s+/g,'');
+  return SALES_AGENT_ALIASES[n] || n;
+}
+function salesAgentLabel(key){
+  const others = Object.keys(SALES_AGENT_ALIASES).filter(k=>SALES_AGENT_ALIASES[k]===key);
+  return others.length ? `${key}(=${others.join('·')})` : key;
+}
+async function ensureSalesAgentBanksLoaded(){
+  if(salesAgentBanks) return salesAgentBanks;
+  if(!salesAgentBanksLoading) salesAgentBanksLoading = (async ()=>{
+    try{ const v = await loadFileFromStorage(SALES_AGENT_BANKS_KEY); salesAgentBanks = (v && JSON.parse(v)) || {}; }
+    catch(e){ salesAgentBanks = {}; }
+    salesAgentBanksLoading = null;
+    return salesAgentBanks;
+  })();
+  return salesAgentBanksLoading;
+}
+// 최석관 님 기본 계좌인가 — 최석관 님이 아닌 영업자 건에 이 계좌가 있으면 예전 버그로 남은 것일 수 있다.
+function salesBankIsDefault(c){
+  return /356-0375-9216-13/.test(String(c.bankAccount||'').replace(/\s/g,'')) || salesAgentKey(c.bankOwner) === SALES_DEFAULT_AGENT;
+}
+function salesAgentBankFor(name){
+  const key = salesAgentKey(name);
+  if(!key) return null;
+  const saved = salesAgentBanks && salesAgentBanks[key];
+  if(saved && String(saved.account||'').trim()) return { owner: saved.owner||'', account: saved.account||'' };
+  if(key === SALES_DEFAULT_AGENT) return { ...SALES_DEFAULT_BANK };
+  // 지난 정산 건 중 가장 최근 것 (최석관 님 기본 계좌가 그대로 남은 건은 믿지 않는다)
+  let best = null, bestAt = -1;
+  for(const entry of (state.cases||[])){
+    if((entry.caseType||'sales') !== 'sales') continue;
+    const c = caseCache[entry.id];
+    if(!c || salesAgentKey(c.agentName) !== key) continue;
+    if(!String(c.bankAccount||'').trim() || salesBankIsDefault(c)) continue;
+    const at = Number(entry.updated)||0;
+    if(at >= bestAt){ best = c; bestAt = at; }
+  }
+  return best ? { owner: best.bankOwner||'', account: best.bankAccount||'' } : null;
+}
+function applySalesAgentBank(c){
+  const key = salesAgentKey(c.agentName);
+  const bank = salesAgentBankFor(c.agentName);
+  if(bank){ c.bankOwner = bank.owner; c.bankAccount = bank.account; }
+  else { c.bankOwner = String(c.agentName||'').trim(); c.bankAccount = ''; }
+  c.bankAgentKey = key;
+  return !!bank;
+}
+async function rememberSalesAgentBank(c){
+  const key = salesAgentKey(c.agentName);
+  const account = String(c.bankAccount||'').trim();
+  if(!key || !account) return;
+  if(key !== SALES_DEFAULT_AGENT && salesBankIsDefault(c)) return;   // 다른 영업자 건에 최석관 님 계좌 — 기억하지 않음
+  await ensureSalesAgentBanksLoaded();
+  const prev = salesAgentBanks[key];
+  if(prev && prev.owner === (c.bankOwner||'') && prev.account === account) return;
+  salesAgentBanks[key] = { owner: String(c.bankOwner||'').trim(), account, at: new Date().toISOString(), by: (typeof currentUserName === 'function' ? currentUserName() : '') || '' };
+  try{ await saveFileToStorage(SALES_AGENT_BANKS_KEY, JSON.stringify(salesAgentBanks)); }catch(e){ console.warn('영업자 계좌 기억 저장 실패', e); }
+}
+function updateSalesBankWarn(c){
+  const el = document.getElementById('salesBankWarn');
+  if(!el || !c) return;
+  const key = salesAgentKey(c.agentName);
+  let msg = '';
+  if(key && key !== SALES_DEFAULT_AGENT && salesBankIsDefault(c)){
+    msg = `⚠ 영업자는 ${escapeHtml(c.agentName)} 님인데 예금주·계좌가 최석관 님 것입니다. ${escapeHtml(c.agentName)} 님 계좌로 고쳐 주세요. (고치면 다음 정산부터 자동으로 들어갑니다)`;
+  } else if(key && !String(c.bankAccount||'').trim()){
+    msg = `⚠ ${escapeHtml(c.agentName)} 님 계좌를 아직 모릅니다. 예금주·계좌번호를 넣어 주세요. (한 번 넣으면 다음 정산부터 자동으로 들어갑니다)`;
+  }
+  el.innerHTML = msg;
+  el.style.display = msg ? 'block' : 'none';
+}
+
+// ---- 입금됐는데 영업비 정산이 안 된 사람 (2026-12-08) ----
+// 실적리스트에 입금(입금일자 또는 입금금액)이 있는데, 앱의 영업비 정산에도 없고 기안서 폴더의 영업비 정산 기안
+// 파일 이름에도 없는 사람을 영업자별로 모아 보여 준다. 실적리스트의 "지급날짜"는 비어 있는 경우가 많아 쓰지 않는다.
+// 기안서 폴더는 엑셀 도우미(/listfiles)로 파일 이름만 본다(파일은 열지 않음).
+const SALES_PENDING_DISMISS_KEY = 'sales-pending-dismissed-v1';
+const SALES_PENDING_NO_AGENT = /^(사무실|회사|본사|직영|없음|-)$/;
+const salesPending = { files: null, dirs: [], at: 0, error: '', scanning: false, casesReady: false, dismissed: null, open: true };
+function salesDraftDirFor(year){ return `W:\\0.공통자료\\4. 기안서 및 보고서\\${year}\\기안서`; }
+// 고객명에서 찾을 이름들: "임병순(박인숙)" → 임병순·박인숙, "이민복 / 최원회"·"이현주, 오길식" → 두 사람 각각
+function salesNameTokens(customer){
+  const out = [];
+  String(customer||'').replace(/\(주\)|㈜|주식회사/g,'').split(/[,\/\n·]+/).forEach(s=>{
+    const base = s.replace(/[\(\[（][^\)\]）]*[\)\]）]/g, '').replace(/\s+/g,'');
+    const inner = [...s.matchAll(/[\(\[（]([^\)\]）]*)[\)\]）]/g)].map(m=>m[1].replace(/한전|명의|대리인|[_.]/g,'').replace(/\s+/g,''));
+    [base, ...inner].forEach(t=>{ if(t.length >= 2 && !/^(주|사급|개인|법인)$/.test(t) && !out.includes(t)) out.push(t); });
+  });
+  return out;
+}
+// 이 행의 가장 이른 날짜(시공일자·입금일자 중) — 입금이 여러 번이면 첫 입금
+function salesRowDate(row){
+  const ds = [row.date, row.depositDate].flatMap(v => String(v||'').split('\n')).map(s=>s.trim()).filter(s=>/^\d{4}-\d{2}-\d{2}/.test(s)).map(s=>s.slice(0,10)).sort();
+  return ds[0] || '';
+}
+function salesPendingKey(row){ return `${String(row.customer||'').replace(/\s+/g,'')}|${salesRowDate(row)}`; }
+function salesRowIsPaid(row){ return !!String(row.depositDate||'').trim() || (Number(row.deposit)||0) > 0; }
+// 기안서 폴더의 영업비 정산 파일 중 이 사람 이름이 들어간 것 (시공일 7일 전보다 뒤에 저장된 것만 — 같은 이름의 예전 고객과 헷갈리지 않게)
+function salesDraftFileFor(row){
+  if(!salesPending.files) return null;
+  const toks = salesNameTokens(row.customer);
+  if(!toks.length) return null;
+  const d = salesRowDate(row);
+  const from = d ? new Date(new Date(d).getTime() - 7*86400000).toISOString().slice(0,10) : '';
+  return salesPending.files.find(f => (!from || String(f.mtime||'').slice(0,10) >= from) && toks.some(t => f.key.includes(t))) || null;
+}
+function salesAppRecordFor(row){
+  const toks = salesNameTokens(row.customer);
+  for(const entry of (state.cases||[])){
+    if((entry.caseType||'sales') !== 'sales') continue;
+    const c = caseCache[entry.id];
+    if(!c || !c.records) continue;
+    // 행 연결(sourceRowId)이 같거나, 이름이 같고 시공일자도 같으면(어느 한쪽이 비었으면 이름만) 이미 정산한 것으로 본다
+    const hit = c.records.find(rec => (row.id && rec.sourceRowId === row.id) ||
+      (toks.length && salesNameTokens(rec.customer)[0] === toks[0] && (!firstDateOf(rec.date) || !firstDateOf(row.date) || firstDateOf(rec.date) === firstDateOf(row.date))));
+    if(hit) return c;
+  }
+  return null;
+}
+function salesPendingList(){
+  const dismissed = salesPending.dismissed || new Set();
+  const out = [];
+  (importState.rows||[]).forEach(row=>{
+    if(!String(row.customer||'').trim() || !salesRowIsPaid(row)) return;
+    const agent = String(row.agent||'').trim();
+    if(!agent || SALES_PENDING_NO_AGENT.test(agent.replace(/\s+/g,''))) return;
+    if(dismissed.has(salesPendingKey(row))) return;
+    if(salesAppRecordFor(row) || salesDraftFileFor(row)) return;
+    out.push(row);
+  });
+  const groups = new Map();
+  out.forEach(r=>{ const k = salesAgentKey(r.agent); if(!groups.has(k)) groups.set(k, []); groups.get(k).push(r); });
+  return [...groups.entries()].map(([key, rows])=>({ key, rows: rows.sort((a,b)=>salesRowDate(a).localeCompare(salesRowDate(b))) }))
+    .sort((a,b)=>b.rows.length - a.rows.length);
+}
+async function scanSalesPending(force){
+  if(salesPending.scanning) return;
+  if(!force && salesPending.at && Date.now() - salesPending.at < 10*60*1000 && salesPending.casesReady) return;
+  salesPending.scanning = true;
+  renderSalesPendingBox();
+  try{
+    if(!salesPending.dismissed){
+      try{ const v = await loadFileFromStorage(SALES_PENDING_DISMISS_KEY); salesPending.dismissed = new Set((v && JSON.parse(v)) || []); }
+      catch(e){ salesPending.dismissed = new Set(); }
+    }
+    await ensureSalesCasesLoaded();
+    salesPending.casesReady = true;
+    // 기안서 폴더: 실적 연도와 그 다음 해(12월 건 정산 기안은 1월에 올라옴)
+    const years = new Set();
+    (importState.rows||[]).forEach(r=>{ const m = salesRowDate(r).match(/^(\d{4})/); if(m){ years.add(+m[1]); years.add(+m[1]+1); } });
+    if(!years.size){ const y = new Date().getFullYear(); years.add(y); }
+    const thisYear = new Date().getFullYear();
+    const dirs = [...years].filter(y => y <= thisYear + 1).sort().map(salesDraftDirFor);
+    if(!excelHelperVersion) await checkExcelHelper().catch(()=>{});
+    if(!excelHelperRunning || excelHelperVersion < OM_LISTFILES_MIN){
+      salesPending.files = null;
+      salesPending.error = `엑셀 도우미(v${OM_LISTFILES_MIN} 이상)가 꺼져 있어 기안서 폴더를 못 봤습니다. 앱에서 만든 정산만 빼고 보여 주므로, 이미 기안한 사람이 섞여 있을 수 있습니다.`;
+    } else {
+      const r = await excelHelperCall('/listfiles', { dirs }, 60000);
+      const files = [], okDirs = [];
+      (r.dirs||[]).forEach(d=>{
+        if(!d.ok) return;   // 아직 없는 다음 해 폴더 등
+        okDirs.push(d.dir);
+        (d.files||[]).forEach(f=>{
+          if(!/\.xls[xm]?$/i.test(f.name) || !/영업비/.test(f.name) || !/정산/.test(f.name)) return;
+          files.push({ name: f.name, mtime: f.mtime, dir: d.dir, key: f.name.replace(/\(주\)|㈜|주식회사/g,'').replace(/\s+/g,'') });
+        });
+      });
+      if(!okDirs.length) throw new Error('기안서 폴더를 찾지 못했습니다: ' + dirs.join(', '));
+      salesPending.files = files; salesPending.dirs = okDirs; salesPending.error = '';
+    }
+    salesPending.at = Date.now();
+  }catch(e){
+    salesPending.error = '기안서 폴더를 보지 못했습니다: ' + linkedFileErrorMessage(e);
+  }finally{
+    salesPending.scanning = false;
+    renderSalesPendingBox();
+  }
+}
+async function dismissSalesPending(row, undo){
+  if(!salesPending.dismissed) salesPending.dismissed = new Set();
+  const k = salesPendingKey(row);
+  if(undo) salesPending.dismissed.delete(k); else salesPending.dismissed.add(k);
+  renderSalesPendingBox();
+  try{ await saveFileToStorage(SALES_PENDING_DISMISS_KEY, JSON.stringify([...salesPending.dismissed])); }catch(e){ console.warn(e); }
+}
+function renderSalesPendingBox(){
+  const box = document.getElementById('salesPendingBox');
+  if(!box) return;
+  if(!(importState.rows||[]).length){ box.innerHTML = ''; return; }
+  const btn = 'font-size:11.5px; padding:4px 10px; border-radius:5px; cursor:pointer; background:transparent;';
+  if(!salesPending.casesReady){
+    box.innerHTML = `<div style="font-size:12.5px; color:var(--muted); padding:10px 12px; border:1px dashed var(--line); border-radius:8px; margin-bottom:12px;">💰 입금됐는데 영업비 정산이 안 된 사람을 찾는 중…</div>`;
+    return;
+  }
+  const groups = salesPendingList();
+  const total = groups.reduce((s,g)=>s+g.rows.length, 0);
+  const won = n => (Number(n)||0).toLocaleString('ko-KR');
+  const where = salesPending.files ? `앱 영업비 정산, 기안서 폴더(${salesPending.dirs.map(d=>d.split('\\').slice(-2,-1)[0]+'년').join('·')})의 영업비 정산 기안 ${salesPending.files.length}개` : '앱 영업비 정산';
+  box.innerHTML = `
+    <div style="border:1px solid var(--gold-dim); border-radius:9px; padding:10px 14px; margin-bottom:14px; background:rgba(224,163,57,.05);">
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <b style="font-size:13.5px; color:var(--gold);">💰 입금됐는데 영업비 정산이 안 된 사람 ${total}명</b>
+        ${salesPending.scanning ? '<span style="font-size:11.5px; color:var(--muted);">확인 중…</span>' : ''}
+        <button id="salesPendingRescan" style="${btn} border:1px solid var(--line); color:var(--muted); margin-left:auto;">↻ 다시 확인</button>
+        <button id="salesPendingToggle" style="${btn} border:1px solid var(--line); color:var(--muted);">${salesPending.open ? '접기 ▴' : '펼치기 ▾'}</button>
+      </div>
+      <div style="font-size:11.5px; color:var(--muted); margin-top:4px; line-height:1.6;">실적리스트에 입금일자·입금금액이 있는데 ${escapeHtml(where)}에 이름이 없는 사람입니다 (영업자 없음·사무실 건 제외). 다른 곳에서 이미 정산했으면 [정산함]을 누르면 목록에서 빠집니다.</div>
+      ${salesPending.error ? `<div style="font-size:12px; color:var(--neg); margin-top:4px;">${escapeHtml(salesPending.error)}</div>` : ''}
+      ${salesPending.open ? (total ? groups.map(g=>`
+        <div style="margin-top:10px; border-top:1px solid var(--line); padding-top:8px;">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <b style="font-size:13px;">${escapeHtml(salesAgentLabel(g.key))}</b><span style="font-size:12px; color:var(--muted);">${g.rows.length}명 · 입금 ${won(g.rows.reduce((s,r)=>s+(Number(r.deposit)||0),0))}원</span>
+            <button class="sales-pending-make" data-key="${escapeHtml(g.key)}" style="${btn} border:1px solid var(--gold); color:var(--gold); font-weight:600;">이 ${g.rows.length}명 영업비 정산 만들기</button>
+          </div>
+          <table style="width:100%; border-collapse:collapse; margin-top:6px; font-size:12px;">
+            ${g.rows.map(r=>`<tr style="border-bottom:1px dashed var(--line);">
+              <td style="padding:3px 6px; width:22px;"><input type="checkbox" class="sales-pending-pick" data-key="${escapeHtml(g.key)}" data-row="${escapeHtml(r.id)}" checked title="빼고 만들려면 체크를 푸세요"></td>
+              <td style="padding:3px 6px; white-space:nowrap;">${escapeHtml(r.customer)}</td>
+              <td style="padding:3px 6px; color:var(--muted); white-space:nowrap;">시공 ${escapeHtml(firstDateOf(r.date)||'-')}</td>
+              <td style="padding:3px 6px; color:var(--muted); white-space:nowrap;">입금 ${escapeHtml(String(r.depositDate||'-').split('\n').join(', '))} · ${won(r.deposit)}원</td>
+              <td style="padding:3px 6px; white-space:nowrap;">${(Number(r.receivable)||0) > 0 ? `<span style="color:var(--neg);">미수 ${won(r.receivable)}원</span>` : ''}${String(r.agent||'').trim() !== g.key ? ` <span style="color:var(--muted);">(${escapeHtml(r.agent)})</span>` : ''}</td>
+              <td style="padding:3px 6px; text-align:right;"><button class="sales-pending-dismiss" data-row="${escapeHtml(r.id)}" style="${btn} border:1px solid var(--line); color:var(--muted);" title="다른 기안 등으로 이미 정산했으면 누르세요 — 이 목록에서만 뺍니다">정산함</button></td>
+            </tr>`).join('')}
+          </table>
+        </div>`).join('') : `<div style="font-size:12.5px; color:var(--muted); margin-top:8px;">없습니다. 입금된 사람은 모두 정산이 만들어져 있습니다.</div>`) : ''}
+      ${salesPending.open && salesPending.dismissed && salesPending.dismissed.size ? `<div style="font-size:11.5px; color:var(--muted); margin-top:8px;">[정산함]으로 뺀 사람 ${salesPending.dismissed.size}명 · <button id="salesPendingUndoAll" style="${btn} border:none; color:var(--sky); padding:0; text-decoration:underline;">다시 보이기</button></div>` : ''}
+    </div>`;
+  const rowById = id => (importState.rows||[]).find(r=>r.id===id);
+  document.getElementById('salesPendingRescan').onclick = () => scanSalesPending(true);
+  document.getElementById('salesPendingToggle').onclick = () => { salesPending.open = !salesPending.open; renderSalesPendingBox(); };
+  const undoAll = document.getElementById('salesPendingUndoAll');
+  if(undoAll) undoAll.onclick = async () => {
+    if(!confirm(`[정산함]으로 뺀 ${salesPending.dismissed.size}명을 목록에 다시 보이게 할까요?`)) return;
+    salesPending.dismissed = new Set(); renderSalesPendingBox();
+    try{ await saveFileToStorage(SALES_PENDING_DISMISS_KEY, '[]'); }catch(e){}
+  };
+  box.querySelectorAll('.sales-pending-dismiss').forEach(b=>b.onclick = () => { const r = rowById(b.dataset.row); if(r) dismissSalesPending(r); });
+  box.querySelectorAll('.sales-pending-make').forEach(b=>b.onclick = () => {
+    const picks = [...box.querySelectorAll('.sales-pending-pick')].filter(x=>x.dataset.key === b.dataset.key && x.checked).map(x=>rowById(x.dataset.row)).filter(Boolean);
+    if(!picks.length){ alert('체크된 사람이 없습니다.'); return; }
+    createSalesCaseFromRows(picks);
+  });
+}
+
 // Creates a single 영업비 정산 case containing one record per given row —
 // used for both single-row and multi-select bulk settlement.
-function createSalesCaseFromRows(rows){
+async function createSalesCaseFromRows(rows){
   if(!rows || rows.length===0) return;
   const c = newCase();
   const firstAgent = rows.find(r=>r.agent)?.agent;
   if(firstAgent) c.agentName = firstAgent;
+  // 프로젝트 연도 = 실적 연도(시공일자의 해). 1월에 지난해 12월 건을 정산해도 '지난해 사급태양광'으로.
+  const rowYear = Math.max(0, ...rows.map(r => Number((salesRowDate(r).match(/^(\d{4})/)||[])[1])||0));
+  if(rowYear) c.project = `${String(rowYear).slice(2)}년 사급태양광`;
+  // 계좌: 그 영업자의 기억한 계좌 → 지난 정산 건 → 모르면 비움 (최석관 님 계좌가 남지 않게)
+  await ensureSalesAgentBanksLoaded();
+  if(!salesAgentBankFor(c.agentName)) await ensureSalesCasesLoaded();
+  applySalesAgentBank(c);
   c.records = rows.map(row => buildSalesRecordFromRow(row, c.defaultCorp));
   // newCase()는 새 건을 만들 때 0번 항목(현대 500-3kw(부착형))을 기본으로 체크해
   // 두는데, 여기서는 실제로 쓰인 모듈만 체크해야 하므로 그 기본값을 먼저 지운다
