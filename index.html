@@ -1201,7 +1201,7 @@ function isoDate(d){
 }
 function computeAutoTitle(c){
   const yearMatch = (c.project||'').match(/(\d+)/);
-  const year = yearMatch ? yearMatch[1] : '26';
+  const year = yearMatch ? yearMatch[1] : String(new Date().getFullYear()).slice(2);
   const names = c.records.map(r=>oneLine(r.customer)).filter(Boolean).join(', ');
   const namesPart = names ? `(${names})` : '';
   const agent = c.agentName || '';
@@ -1217,11 +1217,12 @@ function newCase(){
   const today = new Date();
   const tomorrow = new Date(today);
   tomorrow.setDate(tomorrow.getDate()+1);
+  // 문서번호는 기안하는 해, 프로젝트는 실적 연도(실적리스트에서 만들면 createSalesCaseFromRows가 행의 시공일자 해로 바꾼다). (2026-12-08 연도 자동)
   const c = {
     id: uid(),
     caseType: 'sales',
-    docNo: 'GSP-2026-',
-    project: '26년 사급태양광',
+    docNo: `GSP-${today.getFullYear()}-`,
+    project: `${String(today.getFullYear()).slice(2)}년 사급태양광`,
     title: '',
     defaultCorp: '㈜그랜드썬기술단에스지',
     agentName: '최석관',
