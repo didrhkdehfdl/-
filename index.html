@@ -16247,7 +16247,7 @@ async function excelHelperCall(route, body, timeoutMs){
 const EXCEL_HELPER_ROUTE_LABELS = {
   '/cardmaster/write':'사무실관리카드 통합본 갱신', '/cardmaster/hipass':'통합본 하이패스 카드 반영', '/cardmaster/read':'통합본 읽기',
   '/cardmaster/carmap':'통합본 차량매핑', '/cardmaster/alignlayout':'통합본 양식 맞추기', '/omlist/write':'O&M 리스트 엑셀 반영',
-  '/sagup/write':'사급 실적리스트 엑셀 반영', '/docno/reserve':'문서번호 대장(한글)에서 번호 받기', '/profitledger/write':'사급 건별 정산 엑셀 반영', '/corpcard/write':'법인카드 PC 파일 저장',
+  '/sagup/write':'사급 실적리스트 엑셀 반영', '/docno/reserve':'문서번호 대장(한글)에서 번호 받기', '/lunchdup/save':'점심체크 중복 결과를 이 PC에 남기기', '/profitledger/write':'사급 건별 정산 엑셀 반영', '/corpcard/write':'법인카드 PC 파일 저장',
   '/corpcard/reportpdf':'사용내역서 PDF 만들기', '/readvalues':'엑셀 파일 읽기', '/read':'엑셀 파일 읽기', '/write':'엑셀 파일 저장',
   '/prestige/write':'품위유지비 엑셀 반영', '/pick':'파일 선택 창', '/latestfile':'최신 파일 찾기',
 };
@@ -18033,6 +18033,7 @@ async function renderCorpCardMainInner(){
   // 점심체크 월계표와 겹치는 식대(관리자·식대 정산 담당자만)
   const lunchDupYm = (activeCard && canSeeLunchDup()) ? isoMonthForCardMonth(activeCard.id, s.activeMonth) : '';
   const lunchDupList = lunchDupYm ? (lunchDupHits(lunchDupYm) || []) : [];
+  if(lunchDupYm) exportLunchDupForDraft(lunchDupYm, lunchDupList);
   const lunchDupByRow = new Map(lunchDupList.filter(h=>h.card.id === (activeCard && activeCard.id)).map(h=>[h.row.id, h]));
   if(prestige && !corpCardTemplates[activeCard.id]) corpCardTemplates[activeCard.id] = prestigeTemplate();
   const tmpl = activeCard ? corpCardTemplates[activeCard.id] : null;
@@ -19022,6 +19023,32 @@ function lunchDupHits(ym){
     }));
   });
   return out.sort((a,b)=>(a.row.date+a.time).localeCompare(b.row.date+b.time));
+}
+// 위 결과를 엑셀 도우미로 이 PC에 남긴다(%LOCALAPPDATA%\ExcelHelper\lunchdup\이중사용_YYYY-MM.json).
+// 점심식대 기안서 예약작업이 이 파일을 읽어 기안서 "6. 특 이 건" 칸을 채운다(2026-12-09). 내용이 바뀔 때만 보낸다.
+const LUNCHDUP_HELPER_MIN = 75;
+const lunchDupExported = {};   // ym -> 마지막으로 보낸 내용
+function exportLunchDupForDraft(ym, hits){
+  try{
+    const d = lunchDupCache[ym] && lunchDupCache[ym].data;
+    if(!d || !d.names || !excelHelperRunning || !(excelHelperVersion >= LUNCHDUP_HELPER_MIN)) return;
+    const cards = corpCardState.cards.filter(c=>canViewCorpCard(c) && !isPrestigeCard(c));
+    let mealRows = 0;
+    cards.forEach(card=>Object.values(corpCardState.rowsByCard[card.id]||{}).forEach(rows=>(rows||[]).forEach(r=>{
+      if(r && LUNCH_DUP_TYPES.includes(String(r.expenseType||'').trim()) && String(r.date||'').slice(0,7) === ym) mealRows++;
+    })));
+    const body = {
+      ym, csvFile: d.fileName || '', csvSavedAt: d.savedAt || '',
+      cardsTotal: cards.length, cardsLoaded: cards.filter(c=>corpCardState.rowsByCard[c.id]).length, mealRows,
+      hits: (hits||[]).map(h=>({ date: h.row.date, time: h.time || '', lunch: !!h.lunch, hits: h.hits, people: h.people,
+        place: h.row.place || '', amount: Number(h.row.amount)||0, card: h.card.label || h.card.name || '' })),
+    };
+    const sig = JSON.stringify(body);
+    if(lunchDupExported[ym] === sig) return;
+    lunchDupExported[ym] = sig;
+    body.savedAt = new Date().toISOString(); body.by = currentUserName || '';
+    excelHelperCall('/lunchdup/save', { ym, data: JSON.stringify(body) }, 15000).catch(e=>{ delete lunchDupExported[ym]; console.warn('점심체크 중복 결과 남기기 실패', e); });
+  }catch(e){ console.warn(e); }
 }
 function lunchDupPanelHtml(ym, hits){
   const c = lunchDupCache[ym] || {};
@@ -25100,7 +25127,7 @@ fbAuth.onAuthStateChanged(async (user) => {
 $ErrorActionPreference = 'Stop'
 $Port = 39217
 $AllowedOrigin = '__ALLOWED_ORIGIN__'
-$Version = '74'
+$Version = '75'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -27644,6 +27671,18 @@ function Handle-Context($ctx){
       '/profitledger/write' { Handle-ProfitLedgerWrite $body }
       '/omlist/write'     { Handle-OMListWrite $body }
       '/docno/reserve'    { Handle-DocNoReserve $body }
+      '/lunchdup/save'    {
+        # 법인카드 탭의 "점심체크와 겹치는 식대" 결과를 이 PC에 남긴다 — 점심식대 기안서 예약작업이 특이건 칸을 채울 때 읽음.
+        # 받은 글을 정해진 폴더의 이중사용_YYYY-MM.json 에만 쓴다(다른 경로는 받지 않음).
+        $ym = [string]$body.ym; $txt = [string]$body.data
+        if($ym -notmatch '^\d{4}-(0[1-9]|1[0-2])$'){ throw "달 형식이 올바르지 않습니다: $ym" }
+        if(-not $txt -or $txt.Length -gt 2MB){ throw '내용이 비었거나 너무 큽니다.' }
+        $dd = Join-Path $env:LOCALAPPDATA 'ExcelHelper\lunchdup'
+        [void](New-Item -ItemType Directory -Force -Path $dd)
+        $fp = Join-Path $dd ("이중사용_$ym.json")
+        [IO.File]::WriteAllText($fp, $txt, (New-Object Text.UTF8Encoding($false)))
+        @{ ok=$true; path=$fp }
+      }
       '/listfiles'        {
         # 폴더들의 파일 이름 목록(하위 폴더는 보지 않음, 파일은 열지 않음) — O&M 리스트의 AS 증빙 확인용.
         $outDirs = @()
