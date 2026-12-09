@@ -25183,7 +25183,7 @@ fbAuth.onAuthStateChanged(async (user) => {
 $ErrorActionPreference = 'Stop'
 $Port = 39217
 $AllowedOrigin = '__ALLOWED_ORIGIN__'
-$Version = '75'
+$Version = '76'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -25906,8 +25906,8 @@ function Write-OMCell($cell, $spec){
   $t = [string]$spec.type
   if($t -eq 'date'){
     $d = [datetime]::MinValue
-    if([datetime]::TryParseExact([string]$v, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$d)){ Set-CellValue $cell ($d.ToOADate()) }
-    else { Set-CellValue $cell ([string]$v) }
+    if([datetime]::TryParseExact([string]$v, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$d)){ Set-CellValue $cell ($d.ToOADate()); try { $cell.NumberFormat = 'yyyy-mm-dd' } catch {} }
+    else { Set-CellValue $cell ([string]$v); if(([string]$v).Contains("`n")){ try { $cell.WrapText = $true } catch {} } }
   } elseif($t -eq 'number'){
     $n = 0.0
     if([double]::TryParse((([string]$v) -replace ',',''), [ref]$n)){ Set-CellValue $cell $n } else { Set-CellValue $cell ([string]$v) }
