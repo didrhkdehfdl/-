@@ -13237,7 +13237,8 @@ async function patchOMListTemplate(masterArrayBuffer, rows){
       if(!field) return; // 처리자 3/4번째 칸처럼 매핑이 없는 칸은 양식 그대로 둔다
       const raw = row[field];
       while(c.firstChild) c.removeChild(c.firstChild);
-      if(dateFields.has(field) && raw){
+      if(dateFields.has(field) && raw && !String(raw).includes('
+')){
         const d = new Date(raw);
         const epoch = new Date(Date.UTC(1899,11,30));
         const days = Math.round((Date.UTC(d.getFullYear(),d.getMonth(),d.getDate()) - epoch.getTime())/86400000);
@@ -13297,12 +13298,23 @@ async function exportOMListToExcel(){
 // 연락처(배우자 번호 등 두 줄)·접수내역·조치내역·비고는 줄바꿈이 있는 값이
 // 흔해서, 입력칸이 내용 줄 수에 맞춰 자동으로 늘어나는 여러 줄 입력칸으로 둔다.
 const OM_LIST_MULTITEXT_FIELDS = ['phone','receivedDetail','actionDetail','note'];
+const OM_MULTI_DATE_FIELD = 'invoiceDate';
 function omListCellHtml(row, field){
   const isNumber = OM_LIST_NUMBER_FIELDS.includes(field);
   const isDate = field==='receivedDate' || field==='processedDate' || field==='invoiceDate';
   const v = row[field];
   // 엑셀에서 칸 안 줄바꿈(Alt+Enter)이 있는 값은 어느 칸이든 여러 줄로 보여준다(한 줄 입력칸은 줄바꿈을 지운다).
   const isMultitext = OM_LIST_MULTITEXT_FIELDS.includes(field) || /\n/.test(String(v==null?'':v));
+  // 발행일자는 분할 발행이 있어 날짜를 여러 개 넣을 수 있다 — 값은 줄바꿈으로 이어 붙여 엑셀 한 칸에 쓴다.
+  if(field === OM_MULTI_DATE_FIELD){
+    const ds = String(v==null?'':v).split('
+').map(x=>x.trim()).filter(Boolean);
+    const part = (d, i) => `<span style="display:flex; gap:2px; align-items:center;"><input type="date" class="om-md-part" value="${escapeHtml(d)}" style="width:100%; min-width:0;">${i > 0 || ds.length > 1 ? `<button type="button" class="om-md-del" title="이 날짜 지우기" style="border:none; background:transparent; color:var(--muted); cursor:pointer; padding:0 2px;">×</button>` : ''}</span>`;
+    return `<div class="om-multidate" style="display:flex; flex-direction:column; gap:2px;">${(ds.length ? ds : ['']).map(part).join('')}
+      <button type="button" class="om-md-add" title="발행일자 하나 더 넣기(분할 발행)" style="align-self:flex-start; font-size:11px; border:1px dashed var(--line); background:transparent; color:var(--muted); border-radius:5px; padding:0 6px; cursor:pointer;">+ 날짜</button>
+      <input type="hidden" class="om-field" data-id="${row.id}" data-field="${field}" value="${escapeHtml(ds.join('
+'))}"></div>`;
+  }
   if(isDate) return `<input type="date" class="om-field" data-id="${row.id}" data-field="${field}" value="${escapeHtml(v)}" style="width:100%;">`;
   if(isNumber) return `<input type="text" inputmode="numeric" class="om-field om-money" data-id="${row.id}" data-field="${field}" value="${v?Number(v).toLocaleString('ko-KR'):''}" style="width:100%;">`;
   if(isMultitext){
@@ -13490,6 +13502,28 @@ async function renderOMListMain(){
     }
     e.target.value = '';
     renderOMListMain();
+  });
+  // 발행일자 여러 개 — 날짜 칸들을 모아 숨은 .om-field에 넣고 change를 보내 평소처럼 저장·파일 반영한다.
+  main.querySelectorAll('.om-multidate').forEach(box=>{
+    const hidden = box.querySelector('.om-field');
+    const sync = ()=>{
+      const v = Array.from(box.querySelectorAll('.om-md-part')).map(i=>i.value).filter(Boolean).join('
+');
+      if(v === hidden.value) return;
+      hidden.value = v; hidden.dispatchEvent(new Event('change'));
+    };
+    box.addEventListener('change', e=>{ if(e.target.classList.contains('om-md-part')) sync(); });
+    box.addEventListener('click', e=>{
+      if(e.target.classList.contains('om-md-add')){
+        const inp = document.createElement('input'); inp.type = 'date'; inp.className = 'om-md-part'; inp.style.cssText = 'width:100%; min-width:0;';
+        const wrap = document.createElement('span'); wrap.style.cssText = 'display:flex; gap:2px; align-items:center;'; wrap.appendChild(inp);
+        box.insertBefore(wrap, e.target); inp.focus(); try{ inp.showPicker && inp.showPicker(); }catch(_){}
+      } else if(e.target.classList.contains('om-md-del')){
+        const parts = box.querySelectorAll('.om-md-part');
+        if(parts.length > 1) e.target.parentElement.remove(); else parts[0].value = '';
+        sync();
+      }
+    });
   });
   main.querySelectorAll('.om-field').forEach(el=>{
     el.addEventListener('change', async ()=>{
@@ -13776,7 +13810,8 @@ async function writeOMPendingToFile(){
     }
     await pullOMPendingShared();   // 다른 PC(도우미 없음)에서 고친 것도 같이 쓴다
     if(!link.sheet){ await loadOMListFromLinkedFile(); }
-    const spec = (f, v) => ({ col: omFieldCol(f), type: omFieldType(f), value: v==null ? '' : v });
+    const spec = (f, v) => ({ col: omFieldCol(f), type: (omFieldType(f) === 'date' && /
+/.test(String(v==null?'':v))) ? 'text' : omFieldType(f), value: v==null ? '' : v });
     const sent = JSON.parse(JSON.stringify(omPending));
     const updates = Object.entries(sent.upd).map(([id, u])=>{
       const values = {}; Object.entries(u.values).forEach(([f,v])=>{ values[f] = spec(f, v); });
