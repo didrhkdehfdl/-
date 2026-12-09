@@ -14066,9 +14066,9 @@ function omCheckPanelHtml(){
       </table></div>` : `<div style="font-size:12px; color:var(--muted);">없음</div>`}
       ${docRows.length ? `<div style="font-size:11.5px; color:#c77700; margin:8px 0 2px;">AS 서류 폴더에 이 고객의 세금계산서·현금영수증이 있는 건 ${docRows.length}건 — 발행은 했는데 엑셀(매출액·세금계산서 칸)에 아직 안 적은 것으로 보여 위 건수에서 뺐습니다. 엑셀에 적으면 여기서 사라집니다.</div>
       <div style="overflow-x:auto;"><table style="border-collapse:collapse; width:100%;">
-        <thead><tr>${th('접수일자')}${th('고객명')}${th('엑셀에 적힌 내용')}${th('폴더의 서류')}${th('서류 합계')}${th('')}</tr></thead>
-        <tbody>${docRows.map(({r, docs: ds})=>{ const sum = ds.reduce((a,f)=>a + (f.p.amount||0), 0); const raw = String(r.amountRaw ?? r.amount ?? '').trim();
-          return `<tr style="border-top:1px solid var(--line);">${td(escapeHtml(r.receivedDate||''), 'white-space:nowrap;')}${td(escapeHtml(r.customer||r.plantName||''))}${td(escapeHtml([r.invoiceType, raw].filter(Boolean).join(' · ')))}${td(ds.map(docTxt).join('<br>'))}${td(sum ? sum.toLocaleString('ko-KR') : '-', 'white-space:nowrap;')}${td(btn('om-check-show', '찾기', `data-q="${escapeHtml(r.customer||r.plantName||'')}"`, 'var(--sky)'))}</tr>`; }).join('')}</tbody>
+        <thead><tr>${th('접수일자')}${th('고객명')}${th('엑셀 세금계산서/현금영수증 칸')}${th('폴더의 서류')}${th('서류 합계')}${th('')}</tr></thead>
+        <tbody>${docRows.map(({r, docs: ds})=>{ const sum = ds.reduce((a,f)=>a + (f.p.amount||0), 0);
+          return `<tr style="border-top:1px solid var(--line);">${td(escapeHtml(r.receivedDate||''), 'white-space:nowrap;')}${td(escapeHtml(r.customer||r.plantName||''))}${td(escapeHtml(r.invoiceType||''))}${td(ds.map(docTxt).join('<br>'))}${td(sum ? sum.toLocaleString('ko-KR') : '-', 'white-space:nowrap;')}${td(btn('om-check-show', '찾기', `data-q="${escapeHtml(r.customer||r.plantName||'')}"`, 'var(--sky)'))}</tr>`; }).join('')}</tbody>
       </table></div>` : ''}
       ${covered.length ? `<div style="font-size:11.5px; color:var(--muted); margin:8px 0 2px;">같은 고객(이름·연락처)의 다른 행에 매출·입금이 있는 건 ${covered.length}건 — 같이 청구한 것으로 보여 위 건수에서 뺐습니다(접수일 45일 전 ~ 120일 뒤${prevNote}).</div>
       <div style="overflow-x:auto; opacity:.75;"><table style="border-collapse:collapse; width:100%;">
