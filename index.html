@@ -13959,6 +13959,24 @@ function omSameCustomerPaidRows(row){
   const prev = (omPrevYear.rows||[]).filter(r => same(r) && near(r) && paid(r)).map(r => ({ ...r, sheetLabel: omPrevYear.sheet }));
   return [...cur, ...prev];
 }
+// ①에서 AS 서류 폴더(세금계산서·현금영수증)에 이 고객 서류가 있으면 — 발행은 했는데 엑셀에 아직 안 적은 것으로 보고 따로 보여 준다.
+// 파일 날짜가 접수일 45일 전 ~ 240일 뒤(분할 납부로 늦게 끊는 경우가 있어 뒤쪽을 길게)인 것만 본다. 날짜 없는 파일은 연락처·사업자번호가 맞을 때만.
+function omRowAsDocs(row){
+  const day = s => { const t = Date.parse(String(s||'').slice(0,10)); return isNaN(t) ? null : t; };
+  const base = day(row.receivedDate) ?? day(row.processedDate);
+  const ignored = new Set(omAsDocs.ignored||[]);
+  return (omAsDocs.files||[]).map(f=>({ ...f, p: parseAsDocName(f.name) }))
+    .filter(f => !ignored.has(f.type + '/' + f.name) && asDocMatchesRow(f.p, row))
+    .filter(f => {
+      const d = day(f.p.date);
+      if(d == null || base == null){
+        const dg = String([row.phone, row.invoiceNo].join(' ')).replace(/\D/g,'');
+        return f.p.phones.some(x => x.length >= 10 && dg.includes(x)) || f.p.bizNos.some(x => dg.includes(x));
+      }
+      return d - base >= -45*86400000 && d - base <= 240*86400000;
+    })
+    .sort((a,b)=> String(a.p.date||'').localeCompare(String(b.p.date||'')));
+}
 // "⚠ 확인 필요" 표시(상자·매출액 칸 빨간 표시·AS 서류 폴더 확인)는 찬호 본인 계정(코드에 고정된 관리자)에게만 보인다.
 function omCheckVisible(){ const u = fbAuth.currentUser; return !!(u && isAdminEmail(u.email)); }
 // 리스트가 몇 년도 것인지 — 접수·처리일자 중 가장 많은 해
@@ -14023,8 +14041,10 @@ function omCheckPanelHtml(){
   if(!rows.length) return '';
   const noAmtAll = rows.filter(omPaidMissingAmount).sort((a,b)=>String(a.receivedDate||'').localeCompare(String(b.receivedDate||'')))
     .map(r => ({ r, others: omSameCustomerPaidRows(r) }));
-  const noAmt = noAmtAll.filter(x => !x.others.length).map(x => x.r);
   const covered = noAmtAll.filter(x => x.others.length);
+  const docRows = omAsDocs.loaded ? noAmtAll.filter(x => !x.others.length).map(x => ({ r: x.r, docs: omRowAsDocs(x.r) })).filter(x => x.docs.length) : [];
+  const noAmt = noAmtAll.filter(x => !x.others.length && !docRows.some(d => d.r === x.r)).map(x => x.r);
+  const docTxt = f => `${escapeHtml(f.type)} · ${escapeHtml(f.p.date||'날짜 없음')} · ${f.p.amount ? f.p.amount.toLocaleString('ko-KR') + '원' : '금액 없음'} <span style="color:var(--muted);">(${escapeHtml(f.name)})</span>`;
   const docs = omAsDocs.loaded ? omUnlistedAsDocs() : [];
   const total = noAmt.length + docs.length;
   const prevNote = omPrevYear.sheet ? ` · "${omPrevYear.sheet}" 시트(${omPrevYear.rows.length}건)도 같이 봅니다` : '';
@@ -14036,7 +14056,7 @@ function omCheckPanelHtml(){
   const td = (s, extra) => `<td style="padding:4px 6px; font-size:12px; ${extra||''}">${s}</td>`;
   return `<details id="omCheckPanel" ${open?'open':''} style="margin-bottom:12px; border:1px solid ${total ? 'var(--neg)' : 'var(--line)'}; border-radius:8px; padding:8px 12px; background:var(--panel-2);">
     <summary style="cursor:pointer; font-size:13px; font-weight:700; color:${total ? 'var(--neg)' : '#2e9e5b'};">
-      ${total ? `⚠ 확인 필요 — 유상인데 매출액 없음 ${noAmt.length}건 · 증빙은 있는데 리스트에 없음 ${omAsDocs.loaded ? docs.length + '건' : '확인 중'}` : '✔ 유상 매출액·AS 증빙 확인: 빠진 것 없음'}
+      ${total ? `⚠ 확인 필요 — 유상인데 매출액 없음 ${noAmt.length}건 · 증빙은 있는데 리스트에 없음 ${omAsDocs.loaded ? docs.length + '건' : '확인 중'}` : '✔ 유상 매출액·AS 증빙 확인: 빠진 것 없음'}${docRows.length ? ` <span style="color:#c77700; font-weight:600;">· 발행했는데 엑셀에 아직 안 적은 건 ${docRows.length}건</span>` : ''}
     </summary>
     <div style="margin-top:10px;">
       <div style="font-size:12.5px; font-weight:700; margin-bottom:4px;">① 유상인데 매출액이 비어 있는 건 (${noAmt.length}건)</div>
@@ -14044,6 +14064,12 @@ function omCheckPanelHtml(){
         <thead><tr>${th('접수일자')}${th('처리일자')}${th('고객명')}${th('발전소명')}${th('세금계산서/현금영수증')}${th('입금액')}${th('')}</tr></thead>
         <tbody>${noAmt.map(r=>`<tr style="border-top:1px solid var(--line);">${td(escapeHtml(r.receivedDate||''))}${td(escapeHtml(r.processedDate||''))}${td(escapeHtml(r.customer||''))}${td(escapeHtml(r.plantName||''))}${td(escapeHtml(r.invoiceType||''))}${td(Number(r.depositAmount) ? Number(r.depositAmount).toLocaleString('ko-KR') : '')}${td(btn('om-check-show', '찾기', `data-q="${escapeHtml(r.customer||r.plantName||'')}"`, 'var(--sky)'))}</tr>`).join('')}</tbody>
       </table></div>` : `<div style="font-size:12px; color:var(--muted);">없음</div>`}
+      ${docRows.length ? `<div style="font-size:11.5px; color:#c77700; margin:8px 0 2px;">AS 서류 폴더에 이 고객의 세금계산서·현금영수증이 있는 건 ${docRows.length}건 — 발행은 했는데 엑셀(매출액·세금계산서 칸)에 아직 안 적은 것으로 보여 위 건수에서 뺐습니다. 엑셀에 적으면 여기서 사라집니다.</div>
+      <div style="overflow-x:auto;"><table style="border-collapse:collapse; width:100%;">
+        <thead><tr>${th('접수일자')}${th('고객명')}${th('엑셀에 적힌 내용')}${th('폴더의 서류')}${th('서류 합계')}${th('')}</tr></thead>
+        <tbody>${docRows.map(({r, docs: ds})=>{ const sum = ds.reduce((a,f)=>a + (f.p.amount||0), 0); const raw = String(r.amountRaw ?? r.amount ?? '').trim();
+          return `<tr style="border-top:1px solid var(--line);">${td(escapeHtml(r.receivedDate||''), 'white-space:nowrap;')}${td(escapeHtml(r.customer||r.plantName||''))}${td(escapeHtml([r.invoiceType, raw].filter(Boolean).join(' · ')))}${td(ds.map(docTxt).join('<br>'))}${td(sum ? sum.toLocaleString('ko-KR') : '-', 'white-space:nowrap;')}${td(btn('om-check-show', '찾기', `data-q="${escapeHtml(r.customer||r.plantName||'')}"`, 'var(--sky)'))}</tr>`; }).join('')}</tbody>
+      </table></div>` : ''}
       ${covered.length ? `<div style="font-size:11.5px; color:var(--muted); margin:8px 0 2px;">같은 고객(이름·연락처)의 다른 행에 매출·입금이 있는 건 ${covered.length}건 — 같이 청구한 것으로 보여 위 건수에서 뺐습니다(접수일 45일 전 ~ 120일 뒤${prevNote}).</div>
       <div style="overflow-x:auto; opacity:.75;"><table style="border-collapse:collapse; width:100%;">
         <thead><tr>${th('접수일자')}${th('고객명')}${th('발전소명')}${th('매출이 적힌 다른 행')}${th('')}</tr></thead>
