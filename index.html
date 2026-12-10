@@ -17266,6 +17266,9 @@ const CORP_CARD_SHEET_DOC_WIDTH = 1100;
 // 보통 달은 폭이 먼저 차므로 좌우 여백을 줄이는 만큼 글자가 커진다.
 const CORP_CARD_SHEET_PAGE_CSS = 'size:A4 portrait; margin:10mm 5mm;';
 const A4_PORTRAIT_CONTENT_PX = { w: 200 * 96 / 25.4, h: 277 * 96 / 25.4 };
+// 입력 내역 글자의 [줄 간격, 칸 위아래 여백(em)] — 앞의 것부터 써 보고 A4 한 장을 넘치면 다음(더 좁은 것)으로 간다.
+// 건수가 많은 달에 간격을 넓히느라 글자가 작아지지 않게 하려는 것. 마지막은 예전 간격.
+const CORP_CARD_DATA_SPACING = [[1.7, 0.5], [1.55, 0.35], [1.4, 0.2], [1.2, 0.1]];
 function fitCorpCardSheetHtml(html){
   const holder = document.createElement('div');
   // 문서마다 폭이 달라서(양식의 실제 칸 너비 합) 상자 폭은 넉넉히 두고 문서 자신의 폭을 쓴다.
@@ -17277,6 +17280,8 @@ function fitCorpCardSheetHtml(html){
     // 양식 기반 문서는 크기를 문서 폭 기준 단위(cqw)로 적으므로, 줄인 글자 크기도
     // 같은 단위로 적어야 인쇄할 때 함께 줄어든다.
     const docW = doc && doc.dataset.cq ? Number(doc.dataset.docw) || 0 : 0;
+    const setSpacing = ([lh, pad]) => { doc.style.setProperty('--ccLh', String(lh)); doc.style.setProperty('--ccPad', pad + 'em'); };
+    if(docW) setSpacing(CORP_CARD_DATA_SPACING[0]);
     const setSize = (span, px) => {
       span.style.fontSize = docW ? `${(px / docW * 100).toFixed(4)}cqw` : `${px.toFixed(2)}px`;
     };
@@ -17311,7 +17316,7 @@ function fitCorpCardSheetHtml(html){
         }
         let size = base;
         for(let k=0; k<14; k++){
-          const lh = size * 1.2;
+          const lh = parseFloat(getComputedStyle(span).lineHeight) || size * 1.2;
           const lines = Math.round(span.scrollHeight / lh);
           if(lines <= 2 && span.scrollWidth <= avail + 1) break;
           size = size * 0.93;
@@ -17356,6 +17361,8 @@ function fitCorpCardSheetHtml(html){
         // 실제로 그 폭에 맞춰 짜 본 뒤 넘치면 다시 줄이기를 반복해 확인한다.
         // 99.5%: 바깥 테두리 선 두께 절반이 인쇄 가능 영역 밖으로 걸치지 않게.
         let f = 0.995;
+        doc.style.width = (A4_PORTRAIT_CONTENT_PX.w * f) + 'px';
+        for(const sp of CORP_CARD_DATA_SPACING){ setSpacing(sp); if(measure().h <= maxH) break; }
         for(let i=0; i<8; i++){
           doc.style.width = (A4_PORTRAIT_CONTENT_PX.w * f) + 'px';
           const h = measure().h;
@@ -17946,7 +17953,7 @@ function buildCorpCardSheetPrintHtml(layout, card, month, dataRows){
     if(c === minCol && !b.l) b.l = neighborBorder(r, minCol-1, 'r');
     if(r === firstRow && !b.t) b.t = neighborBorder(r-1, c, 'b');
     const bw = n => n===2 ? '0.8px' : '0.4px';   // 출력 선 굵기(예전의 절반)
-    const css = [`padding:${cq(1)} ${cq(3)}`, 'line-height:1.2'];
+    const css = isData ? [`padding:var(--ccPad,0.1em) ${cq(3)}`, 'line-height:var(--ccLh,1.2)'] : [`padding:${cq(1)} ${cq(3)}`, 'line-height:1.2'];
     // 비고 오른쪽 병합 칸을 거의 0폭으로 줄였으면 표 오른쪽 테두리는 비고 칸에 직접 긋는다.
     if(corpNoteExtraCols.size && headerRowNum && r >= headerRowNum){
       const spc = spanAt.get(`${r},${c}`);
@@ -18001,7 +18008,7 @@ function buildCorpCardSheetPrintHtml(layout, card, month, dataRows){
     const deco = st.underline ? ' text-decoration:underline;' : '';
     const spanCss = (wrapPara
       ? 'display:block; white-space:pre-wrap; word-break:keep-all; overflow-wrap:normal; line-height:1.2;'
-      : 'display:inline-block; white-space:pre; line-height:1.2;') + deco;
+      : `display:inline-block; white-space:pre; line-height:${isData ? 'var(--ccLh,1.2)' : '1.2'};`) + deco;
     if(numPad){ css.push('text-align:right'); css.push('padding-right:0.45em'); }
     if(hlAmount){ css.push('background:#ffff00'); css.push('-webkit-print-color-adjust:exact'); css.push('print-color-adjust:exact'); }
     return `<td${attrs} style="${css.join('; ')}">${inner ? `<span class="xfit${wrapPara?' xwrap':''}${dataText?' xdata':''}" style="${spanCss}">${inner}</span>` : ''}</td>`;
