@@ -4579,7 +4579,7 @@ async function saveSalesDraftToFolder(c, fileName, blob){
 // ---- 영업비 정산 고객의 계약서 출력 ----
 // 사급 계약서 폴더(에스지\3. 안성)의 파일 이름에서 고객명을 찾아 [출력]한다. PDF가 문서보안 파일이라 브라우저로는 못 열고
 // 엑셀 도우미가 이 PC의 PDF 프로그램으로 연다.
-const SALES_CONTRACT_HELPER_MIN = 78;
+const SALES_CONTRACT_HELPER_MIN = 79;
 const salesContracts = { files:[], at:0, dirKey:'', busy:false, error:'', note:'', pick:{} };
 function salesContractDirs(c){
   const ys = new Set();
@@ -4630,6 +4630,30 @@ async function openSalesContract(c, file, print){
   }catch(e){ st.note = '⚠ ' + (e.message||e); }
   if(activeCase) renderSalesContractBox(activeCase);
 }
+// 찾은 계약서를 차례로 모두 인쇄한다. 인쇄 창이 안 닫히거나 문제가 생기면 거기서 멈추고 어디까지 했는지 알려 준다.
+async function printAllSalesContracts(c, items, missing){
+  const st = salesContracts;
+  if(st.printing) return;
+  if(!confirm(`계약서 ${items.length}개를 한번에 출력할까요?\n\n${items.map(x=>`${x.customer}: ${x.file.name}`).join('\n')}${missing.length ? `\n\n계약서가 없어 빠지는 사람: ${missing.join(', ')}` : ''}\n\n알PDF에 설정된 프린터로 나갑니다. 끝날 때까지 키보드·마우스를 쓰지 마세요.`)) return;
+  st.printing = true;
+  const sent = [], byHand = []; let stop = '';
+  try{
+    await checkExcelHelper();
+    if(!excelHelperRunning) throw new Error('엑셀 도우미가 꺼져 있습니다.');
+    if(excelHelperVersion < SALES_CONTRACT_HELPER_MIN) throw new Error(`엑셀 도우미가 예전 버전(v${excelHelperVersion})입니다. 자동으로 바뀌니 잠시 뒤 다시 눌러 주세요.`);
+    for(let i=0; i<items.length; i++){
+      st.note = `출력 중… ${i+1}/${items.length} ${items[i].customer}`;
+      if(activeCase) renderSalesContractBox(activeCase);
+      const r = await excelHelperCall('/contractopen', { path: items[i].file.path, print:true, auto:true }, 3*60*1000);
+      if(!r.printed || !r.done){ stop = `${items[i].customer} 계약서에서 멈췄습니다. ${r.printed ? '인쇄 창에서 직접 [인쇄]를 눌러 주세요' : '그 창에서 Ctrl+P 로 인쇄해 주세요'}.`; break; }
+      (r.clicked ? sent : byHand).push(items[i].customer);
+    }
+  }catch(e){ stop = e.message || String(e); }
+  const rest = items.map(x=>x.customer).filter(n=>!sent.includes(n) && !byHand.includes(n));
+  st.printing = false;
+  st.note = [sent.length ? `인쇄를 보냈습니다: ${sent.join(', ')}` : '', byHand.length ? `인쇄 창이 닫혔습니다(직접 누른 건): ${byHand.join(', ')}` : '', stop ? '⚠ ' + stop : '', stop && rest.length ? `남은 사람: ${rest.join(', ')}` : ''].filter(Boolean).join('\n');
+  if(activeCase) renderSalesContractBox(activeCase);
+}
 function renderSalesContractBox(c){
   const box = document.getElementById('salesContractBox');
   if(!box || !c || !c.records || activeCase !== c) return;
@@ -4642,6 +4666,7 @@ function renderSalesContractBox(c){
   const nOk = list.filter(x=>x.found.length).length;
   box.innerHTML = `<div style="border:1px solid var(--line); border-radius:9px; padding:10px 14px; margin:14px 0; background:var(--panel-2);">
     <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;"><b style="font-size:13.5px;">📄 계약서 출력 (${nOk}/${list.length}명)</b>${st.busy ? '<span style="font-size:11.5px; color:var(--muted);">확인 중…</span>' : ''}
+      ${nOk ? `<button type="button" class="sc-all" ${st.printing ? 'disabled' : ''} style="${btn} border:1px solid var(--gold); background:var(--gold); color:#fff; font-weight:600;">${st.printing ? '출력 중…' : `🖨 ${nOk}명 한번에 출력`}</button>` : ''}
       <button type="button" class="sc-rescan" style="${btn} margin-left:auto; border:1px solid var(--line); color:var(--muted);">↻ 다시 확인</button></div>
     ${st.error ? `<div style="font-size:12px; color:var(--neg); margin-top:4px;">${escapeHtml(st.error)}</div>` : ''}
     <table style="width:100%; border-collapse:collapse; margin-top:6px; font-size:12.5px;">${list.map((x,i)=>`<tr style="border-bottom:1px dashed var(--line);">
@@ -4650,7 +4675,13 @@ function renderSalesContractBox(c){
         : x.found.length === 1 ? escapeHtml(x.found[0].name)
         : `<select class="sc-pick" data-i="${i}" style="max-width:100%;">${x.found.map(f=>`<option value="${escapeHtml(f.path)}" ${f === chosen(x) ? 'selected' : ''}>${escapeHtml(f.name)}</option>`).join('')}</select> <span style="color:var(--muted); font-size:11.5px;">${x.found.length}개 중 선택</span>`}</td>
       <td style="padding:5px 6px; text-align:right; white-space:nowrap;">${x.found.length ? `<button type="button" class="sc-open" data-i="${i}" style="${btn} border:1px solid var(--line); color:var(--muted);">열기</button> <button type="button" class="sc-print" data-i="${i}" style="${btn} border:1px solid var(--gold); color:var(--gold); font-weight:600;">🖨 출력</button>` : ''}</td></tr>`).join('')}</table>
-    ${st.note ? `<div style="font-size:12px; color:var(--muted); margin-top:6px;">${escapeHtml(st.note)}</div>` : ''}</div>`;
+    ${st.note ? `<div style="font-size:12px; color:var(--muted); margin-top:6px; white-space:pre-line;">${escapeHtml(st.note)}</div>` : ''}</div>`;
+  const allBtn = box.querySelector('.sc-all');
+  if(allBtn) allBtn.onclick = () => {
+    const seen = new Set();   // 같은 계약서가 두 사람에 걸리면 한 번만 출력
+    const items = list.filter(x=>x.found.length).map(x=>({ customer: oneLine(x.r.customer), file: chosen(x) })).filter(x=>!seen.has(x.file.path) && seen.add(x.file.path));
+    printAllSalesContracts(c, items, list.filter(x=>!x.found.length).map(x=>oneLine(x.r.customer)));
+  };
   box.querySelector('.sc-rescan').onclick = () => loadSalesContracts(c, true);
   box.querySelectorAll('.sc-pick').forEach(el=>el.onchange = () => { st.pick[list[el.dataset.i].r.id] = el.value; });
   box.querySelectorAll('.sc-open').forEach(el=>el.onclick = () => openSalesContract(c, chosen(list[el.dataset.i]), false));
@@ -25362,7 +25393,7 @@ fbAuth.onAuthStateChanged(async (user) => {
 $ErrorActionPreference = 'Stop'
 $Port = 39217
 $AllowedOrigin = '__ALLOWED_ORIGIN__'
-$Version = '78'
+$Version = '79'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -25623,6 +25654,11 @@ using System; using System.Text; using System.Runtime.InteropServices;
 public class ContractWin {
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  public static IntPtr Front(){ return GetForegroundWindow(); }
+  public static uint Pid(IntPtr h){ uint p; GetWindowThreadProcessId(h, out p); return p; }
+  public static bool Visible(IntPtr h){ return IsWindowVisible(h); }
   public static string FrontTitle(){ var s = new StringBuilder(1024); GetWindowText(GetForegroundWindow(), s, 1024); return s.ToString(); }
 }
 "@
@@ -25634,7 +25670,35 @@ public class ContractWin {
     Start-Sleep -Milliseconds 400
     if([ContractWin]::FrontTitle().StartsWith($name)){
       Start-Sleep -Milliseconds 1200
-      if([ContractWin]::FrontTitle().StartsWith($name)){ [Windows.Forms.SendKeys]::SendWait('^p'); return @{ ok=$true; printed=$true } }
+      if([ContractWin]::FrontTitle().StartsWith($name)){
+        $h0 = [ContractWin]::Front(); $pid0 = [ContractWin]::Pid($h0)
+        [Windows.Forms.SendKeys]::SendWait('^p')
+        if(-not $body.auto){ return @{ ok=$true; printed=$true } }
+        # 한번에 출력: 같은 프로그램의 새 창(인쇄 창)이 앞에 뜨기를 기다린다.
+        $dlg = [IntPtr]::Zero
+        for($k=0; $k -lt 40; $k++){
+          Start-Sleep -Milliseconds 300
+          $f = [ContractWin]::Front()
+          if($f -ne $h0 -and $f -ne [IntPtr]::Zero -and [ContractWin]::Pid($f) -eq $pid0){ $dlg = $f; break }
+        }
+        if($dlg -eq [IntPtr]::Zero){ Log "인쇄 창을 찾지 못함: $name"; return @{ ok=$true; printed=$true; done=$false; clicked=$false } }
+        Start-Sleep -Milliseconds 800
+        # 인쇄 창의 [인쇄] 단추만 누른다(없으면 사람이 누르기를 기다린다).
+        $clicked = $false
+        try {
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+          $el = [Windows.Automation.AutomationElement]::FromHandle($dlg)
+          $cond = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty), ([Windows.Automation.ControlType]::Button)
+          $btns = @($el.FindAll([Windows.Automation.TreeScope]::Descendants, $cond))
+          Log ("인쇄 창 [" + $el.Current.Name + "] 단추: " + (($btns | ForEach-Object { $_.Current.Name }) -join ', '))
+          $hit = @($btns | Where-Object { $_.Current.IsEnabled -and $_.Current.Name -match '^\s*(인쇄|Print)\s*(\(\s*&?P\s*\))?\s*$' })
+          if($hit.Count -eq 1){ $hit[0].GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); $clicked = $true }
+        } catch { Log "인쇄 단추 누르기 실패: $($_.Exception.Message)" }
+        $done = $false; $end = (Get-Date).AddSeconds(60)
+        while((Get-Date) -lt $end){ if(-not [ContractWin]::Visible($dlg)){ $done = $true; break }; Start-Sleep -Milliseconds 400 }
+        if($done){ Start-Sleep -Milliseconds 2000 }
+        return @{ ok=$true; printed=$true; done=$done; clicked=$clicked }
+      }
     } else { try { [void]$sh.AppActivate($name) } catch {} }
   }
   return @{ ok=$true; printed=$false }
