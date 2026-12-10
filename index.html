@@ -15116,8 +15116,33 @@ function placesSimilar(a, b){
 // (reason:'amount') 보고 맞는 값을 같이 알려준다. 그마저도 없으면 reason:
 // 'no_match'. 짝은 찾았는데 사용처가 서로 다르면(비슷하지 않으면) reason:
 // 'place'로 표시한다. 반환값은 Map(rowId -> 사유 정보).
+// 날짜·금액이 같은 행과 승인내역을 한 건씩 짝짓는다(한 승인내역은 한 행에만). 같은 날 같은 금액이 여러 건이면
+// 사용처가 똑같은 것 → 비슷한 것 → 나머지 순서대로 — 예전엔 첫 승인내역 하나를 모든 행과 비교해서, 같은 금액의
+// 다른 가게 행에 "승인내역: (옆 행 가게)"가 잘못 떴다. 반환값은 Map(승인내역 -> 행).
+function pairApprovalsByPlace(rows, approvals){
+  const norm = s => String(s||'').replace(/\s/g,'').toUpperCase();
+  const keyOf = (date, amount) => `${date}|${Math.abs(Number(amount)||0)}`;
+  const pool = new Map();
+  rows.forEach(r=>{ const k = keyOf(r.isoDate || r.date, r.amount); if(!pool.has(k)) pool.set(k, []); pool.get(k).push(r); });
+  const out = new Map();
+  let left = approvals.slice();
+  [(r,a)=>norm(r.place) && norm(r.place) === norm(a.place), (r,a)=>placesSimilar(r.place, a.place), ()=>true].forEach(test=>{
+    left = left.filter(a=>{
+      const list = pool.get(keyOf(a.isoDate, a.amount)) || [];
+      const i = list.findIndex(r=>test(r, a));
+      if(i < 0) return true;
+      out.set(a, list.splice(i,1)[0]);
+      return false;
+    });
+  });
+  return out;
+}
 function reconcileCorpCardWithApproval(ledgerRows, approvalEntries, otherCardApprovals){
-  const result = reconcileCardEntries(ledgerRows, approvalEntries);
+  const pairOf = pairApprovalsByPlace(ledgerRows, approvalEntries);
+  const approvalOf = new Map();
+  pairOf.forEach((r, a)=>approvalOf.set(r, a));
+  const result = { rows: ledgerRows.map(r=>({ ...r, status: approvalOf.has(r) ? 'match' : 'ledger_only', approval: approvalOf.get(r) })),
+    extra: approvalEntries.filter(a=>!pairOf.has(a)) };
   const mismatchMap = new Map();
   // 날짜·금액이 틀렸다고 짚어 줄 후보는 "아직 어느 장부 행과도 짝지어지지 않은" 승인내역만 본다 — 이미 다른 행의
   // 짝인 승인내역을 후보로 쓰면, 날짜가 맞는 행에 "날짜가 잘못된 것 같습니다(승인내역: 다른 행의 날짜)"가 떴다.
@@ -15151,7 +15176,7 @@ function reconcileCorpCardWithApproval(ledgerRows, approvalEntries, otherCardApp
       }
       return;
     }
-    const ae = approvalEntries.find(a=>a.isoDate===r.isoDate && a.amount===r.amount);
+    const ae = r.approval;
     if(ae && !placesSimilar(r.place, ae.place)){
       mismatchMap.set(r.id, { reason:'place', approvalPlace: ae.place });
     }
@@ -15171,24 +15196,10 @@ let corpCardNoApprovalOnlyKey = '';
 // 아니라 건수까지 맞춰 세야 한다(2건 중 1건만 적어둔 경우를 놓치지 않도록).
 // 승인내역 한 건마다 짝이 되는 장부 행(날짜·금액이 같은 행, 사용처가 비슷한 행 먼저)을 찾는다.
 function approvalLedgerPairs(cardId, approvals){
-  const pool = new Map();
-  Object.values(corpCardState.rowsByCard[cardId]||{}).forEach(monthRows=>(monthRows||[]).forEach(r=>{
-    if(!r || !r.date) return;
-    const k = `${r.date}|${Math.abs(Number(r.amount)||0)}`;
-    if(!pool.has(k)) pool.set(k, []);
-    pool.get(k).push(r);
-  }));
-  const out = new Map();
-  const byKey = new Map();
-  approvals.forEach(a=>{ const k = `${a.isoDate}|${Math.abs(Number(a.amount)||0)}`; if(!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(a); });
-  byKey.forEach((list, k)=>{
-    const rows = (pool.get(k)||[]).slice();
-    // 사용처가 비슷한 짝부터 먼저 묶고, 남은 것끼리 순서대로 묶는다.
-    const rest = [];
-    list.forEach(a=>{ const i = rows.findIndex(r=>r.placeOverride || placesSimilar(r.place, a.place)); if(i >= 0) out.set(a, rows.splice(i,1)[0]); else rest.push(a); });
-    rest.forEach(a=>{ out.set(a, rows.length ? rows.shift() : null); });
-  });
-  return out;
+  const rows = [];
+  Object.values(corpCardState.rowsByCard[cardId]||{}).forEach(monthRows=>(monthRows||[]).forEach(r=>{ if(r && r.date) rows.push(r); }));
+  const pairs = pairApprovalsByPlace(rows, approvals);
+  return new Map(approvals.map(a=>[a, pairs.get(a) || null]));
 }
 function unrecordedApprovals(cardId, approvals){
   const remaining = new Map();
