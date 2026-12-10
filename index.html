@@ -4576,6 +4576,86 @@ async function saveSalesDraftToFolder(c, fileName, blob){
     return { saved:true, text:`기안서 폴더에 저장했습니다.\n${path}` };
   }catch(e){ return { saved:false, text:'기안서 폴더에 넣지 못했습니다: ' + (e.message||e) }; }
 }
+// ---- 영업비 정산 고객의 계약서 출력 ----
+// 사급 계약서 폴더(에스지\3. 안성)의 파일 이름에서 고객명을 찾아 [출력]한다. PDF가 문서보안 파일이라 브라우저로는 못 열고
+// 엑셀 도우미가 이 PC의 PDF 프로그램으로 연다.
+const SALES_CONTRACT_HELPER_MIN = 78;
+const salesContracts = { files:[], at:0, dirKey:'', busy:false, error:'', note:'', pick:{} };
+function salesContractDirs(c){
+  const ys = new Set();
+  (c.records||[]).forEach(r=>{ const m = String(firstDateOf(r.date)||'').match(/^(\d{4})/); if(m) ys.add(m[1]); });
+  const d = String(c.docNo||'').match(/-(\d{4})-/); if(d) ys.add(d[1]);
+  if(!ys.size) ys.add(String(new Date().getFullYear()));
+  return [...ys].sort().map(y=>`Q:\\정부 회계방\\${y}년 사업\\사급\\3. 계약서\\에스지\\3. 안성`);
+}
+// 고객명과 맞는 계약서들 — 가장 그럴듯한 것이 맨 앞(첫 이름이 맞는 것 → 서명본 → 날짜가 최근인 것). 동의서는 뺀다.
+function salesContractsFor(customer, files){
+  // "(주)참해리티지[김연우,김지원]"처럼 대괄호 안에 여러 이름이 있으면 나눠서 본다.
+  const toks = salesNameTokens(String(customer||'').replace(/\[([^\]]*)\]/g, (m, x)=>'/' + x.replace(/,/g,'/')));
+  if(!toks.length) return [];
+  return (files||[]).map(f=>{
+    if(!/\.pdf$/i.test(f.name) || /동의서/.test(f.name)) return null;
+    const base = f.name.replace(/\.pdf$/i,'').replace(/\(주\)|㈜|주식회사/g,' ');
+    const words = base.split(/[^가-힣A-Za-z0-9]+/).filter(Boolean), flat = base.replace(/\s+/g,'');
+    const hits = toks.map(t => words.includes(t) || (t.length >= 4 && flat.includes(t)));
+    if(!hits.some(Boolean)) return null;
+    const dm = f.name.match(/(\d{2})\.(\d{2})\.(\d{2})/);
+    return { ...f, first: hits[0] ? 1 : 0, signed: /미서명|서명X/i.test(f.name) ? 0 : 1, fin: /최종/.test(f.name) ? 1 : 0, date: dm ? dm.slice(1).join('') : '' };
+  }).filter(Boolean).sort((a,b)=> b.first-a.first || b.signed-a.signed || b.date.localeCompare(a.date) || b.fin-a.fin || a.name.localeCompare(b.name));
+}
+async function loadSalesContracts(c, force){
+  const st = salesContracts, dirs = salesContractDirs(c), key = dirs.join('|');
+  if(st.busy || (!force && st.dirKey === key && Date.now() - st.at < 60000)) return;
+  st.busy = true; st.error = ''; renderSalesContractBox(c);
+  try{
+    if(!excelHelperVersion) await checkExcelHelper();
+    if(!excelHelperRunning || excelHelperVersion < OM_LISTFILES_MIN) throw new Error('엑셀 도우미가 꺼져 있어 계약서 폴더를 보지 못했습니다.');
+    const r = await excelHelperCall('/listfiles', { dirs }, 60000);
+    const ok = (r.dirs||[]).filter(d=>d.ok);
+    if(!ok.length) throw new Error('계약서 폴더를 찾지 못했습니다: ' + dirs.join(', '));
+    st.files = ok.flatMap(d=>(d.files||[]).map(f=>({ name:f.name, path: d.dir + '\\' + f.name })));
+  }catch(e){ st.files = []; st.error = e.message || String(e); }
+  st.busy = false; st.at = Date.now(); st.dirKey = key;
+  if(activeCase) renderSalesContractBox(activeCase);
+}
+async function openSalesContract(c, file, print){
+  const st = salesContracts;
+  st.note = `여는 중… ${file.name}`; renderSalesContractBox(c);
+  try{
+    await checkExcelHelper();
+    if(!excelHelperRunning) throw new Error('엑셀 도우미가 꺼져 있습니다.');
+    if(excelHelperVersion < SALES_CONTRACT_HELPER_MIN) throw new Error(`엑셀 도우미가 예전 버전(v${excelHelperVersion})입니다. 자동으로 바뀌니 잠시 뒤 다시 눌러 주세요.`);
+    const r = await excelHelperCall('/contractopen', { path: file.path, print: !!print }, 60000);
+    st.note = !print ? `열었습니다: ${file.name}` : r.printed ? `인쇄 창을 띄웠습니다: ${file.name}` : `열었습니다: ${file.name} — 인쇄 창이 안 뜨면 그 창에서 Ctrl+P 를 눌러 주세요.`;
+  }catch(e){ st.note = '⚠ ' + (e.message||e); }
+  if(activeCase) renderSalesContractBox(activeCase);
+}
+function renderSalesContractBox(c){
+  const box = document.getElementById('salesContractBox');
+  if(!box || !c || !c.records || activeCase !== c) return;
+  const st = salesContracts;
+  const recs = c.records.filter(r=>String(r.customer||'').trim());
+  if(!recs.length){ box.innerHTML = ''; return; }
+  const btn = 'font-size:12px; padding:5px 11px; border-radius:6px; cursor:pointer; background:transparent;';
+  const list = recs.map(r=>({ r, found: salesContractsFor(r.customer, st.files) }));
+  const chosen = x => x.found.find(f=>f.path === st.pick[x.r.id]) || x.found[0];
+  const nOk = list.filter(x=>x.found.length).length;
+  box.innerHTML = `<div style="border:1px solid var(--line); border-radius:9px; padding:10px 14px; margin:14px 0; background:var(--panel-2);">
+    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;"><b style="font-size:13.5px;">📄 계약서 출력 (${nOk}/${list.length}명)</b>${st.busy ? '<span style="font-size:11.5px; color:var(--muted);">확인 중…</span>' : ''}
+      <button type="button" class="sc-rescan" style="${btn} margin-left:auto; border:1px solid var(--line); color:var(--muted);">↻ 다시 확인</button></div>
+    ${st.error ? `<div style="font-size:12px; color:var(--neg); margin-top:4px;">${escapeHtml(st.error)}</div>` : ''}
+    <table style="width:100%; border-collapse:collapse; margin-top:6px; font-size:12.5px;">${list.map((x,i)=>`<tr style="border-bottom:1px dashed var(--line);">
+      <td style="padding:5px 6px; white-space:nowrap;">${escapeHtml(oneLine(x.r.customer))}</td>
+      <td style="padding:5px 6px;">${!x.found.length ? `<span style="color:var(--neg);">${st.busy ? '' : st.error ? '확인 못 함' : '계약서가 폴더에 아직 없습니다'}</span>`
+        : x.found.length === 1 ? escapeHtml(x.found[0].name)
+        : `<select class="sc-pick" data-i="${i}" style="max-width:100%;">${x.found.map(f=>`<option value="${escapeHtml(f.path)}" ${f === chosen(x) ? 'selected' : ''}>${escapeHtml(f.name)}</option>`).join('')}</select> <span style="color:var(--muted); font-size:11.5px;">${x.found.length}개 중 선택</span>`}</td>
+      <td style="padding:5px 6px; text-align:right; white-space:nowrap;">${x.found.length ? `<button type="button" class="sc-open" data-i="${i}" style="${btn} border:1px solid var(--line); color:var(--muted);">열기</button> <button type="button" class="sc-print" data-i="${i}" style="${btn} border:1px solid var(--gold); color:var(--gold); font-weight:600;">🖨 출력</button>` : ''}</td></tr>`).join('')}</table>
+    ${st.note ? `<div style="font-size:12px; color:var(--muted); margin-top:6px;">${escapeHtml(st.note)}</div>` : ''}</div>`;
+  box.querySelector('.sc-rescan').onclick = () => loadSalesContracts(c, true);
+  box.querySelectorAll('.sc-pick').forEach(el=>el.onchange = () => { st.pick[list[el.dataset.i].r.id] = el.value; });
+  box.querySelectorAll('.sc-open').forEach(el=>el.onclick = () => openSalesContract(c, chosen(list[el.dataset.i]), false));
+  box.querySelectorAll('.sc-print').forEach(el=>el.onclick = () => openSalesContract(c, chosen(list[el.dataset.i]), true));
+}
 function wireSalesLedgerPanel(c){
   const s = salesLedgerState;
   const fileInput = document.getElementById('salesLedgerFileInput');
@@ -4932,6 +5012,7 @@ function renderSalesMain(){
       <textarea id="f-moduleNotes" readonly style="margin-top:8px; width:100%; min-height:60px; background:var(--panel-2); border:1px solid var(--line); border-radius:7px; padding:8px 10px; color:var(--muted); font-size:12.5px; font-family:'Noto Sans KR', sans-serif; resize:vertical;">${escapeHtml(c.moduleNotes)}</textarea>
     </div>
 
+    <div id="salesContractBox"></div>
     <h2 class="section-title">건별 내역<button id="printPreviewBtn" style="font-size:12px; padding:6px 12px; border-radius:6px; border:1px solid var(--gold-dim); background:transparent; color:var(--gold); cursor:pointer;">출력 미리보기</button></h2>
     <div class="table-wrap">
       <table class="record-table">
@@ -5051,6 +5132,7 @@ function renderSalesMain(){
     renderSalesMain();
   });
   if(salesLedgerState.open) wireSalesLedgerPanel(c);
+  renderSalesContractBox(c); loadSalesContracts(c, false);
   document.getElementById('printPreviewBtn').addEventListener('click', openPrintPreview);
   document.getElementById('addRowBtn').addEventListener('click', ()=>{
     c.records.push(newRecord(c.defaultCorp));
@@ -16352,7 +16434,7 @@ const EXCEL_HELPER_ROUTE_LABELS = {
   '/cardmaster/carmap':'통합본 차량매핑', '/cardmaster/alignlayout':'통합본 양식 맞추기', '/omlist/write':'O&M 리스트 엑셀 반영',
   '/sagup/write':'사급 실적리스트 엑셀 반영', '/docno/reserve':'문서번호 대장(한글)에서 번호 받기', '/lunchdup/save':'점심체크 중복 결과를 이 PC에 남기기', '/profitledger/write':'사급 건별 정산 엑셀 반영', '/corpcard/write':'법인카드 PC 파일 저장',
   '/corpcard/reportpdf':'사용내역서 PDF 만들기', '/readvalues':'엑셀 파일 읽기', '/read':'엑셀 파일 읽기', '/write':'엑셀 파일 저장',
-  '/prestige/write':'품위유지비 엑셀 반영', '/pick':'파일 선택 창', '/draftsave':'기안서 폴더에 저장', '/draftoverwrite':'기안서 폴더에 저장', '/latestfile':'최신 파일 찾기',
+  '/prestige/write':'품위유지비 엑셀 반영', '/pick':'파일 선택 창', '/contractopen':'계약서 열기', '/draftsave':'기안서 폴더에 저장', '/draftoverwrite':'기안서 폴더에 저장', '/latestfile':'최신 파일 찾기',
 };
 (function(){
   let el = null, busy = false, expanded = false, lastPing = 0;
@@ -25280,7 +25362,7 @@ fbAuth.onAuthStateChanged(async (user) => {
 $ErrorActionPreference = 'Stop'
 $Port = 39217
 $AllowedOrigin = '__ALLOWED_ORIGIN__'
-$Version = '77'
+$Version = '78'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -25525,6 +25607,38 @@ function Backup-File([string]$path, [string]$sub = '업무효율화앱'){
 # 앱이 만든 파일 내용(bytes)으로 그 파일을 통째로 바꾼다. 엑셀에 열려 있으면 잠깐 닫고
 # (앱이 방금 저장 안 한 내용까지 포함해 읽어 간 뒤 만든 내용이라 저장하지 않고 닫는다)
 # 바꾼 다음 다시 연다.
+# 사급 계약서 PDF를 이 PC의 PDF 프로그램으로 연다(문서보안 파일이라 브라우저로는 못 봄). print 면 그 계약서 창이
+# 맨 앞에 온 것을 확인한 뒤에만 Ctrl+P 로 인쇄 창을 띄운다 — 다른 창이 앞이면 아무 키도 보내지 않는다.
+function Handle-ContractOpen($body){
+  $p = [string]$body.path
+  if($p -notmatch '\\사급\\3\. 계약서\\.+\.pdf$' -or $p -match '\.\.'){ throw "사급 계약서 폴더의 PDF만 열 수 있습니다: $p" }
+  if(-not (Test-Path -LiteralPath $p)){ throw "계약서 파일을 찾을 수 없습니다: $p" }
+  $si = New-Object Diagnostics.ProcessStartInfo $p
+  $si.UseShellExecute = $true
+  [void][Diagnostics.Process]::Start($si)
+  if(-not $body.print){ return @{ ok=$true; printed=$false } }
+  if(-not ('ContractWin' -as [type])){
+    Add-Type -TypeDefinition @"
+using System; using System.Text; using System.Runtime.InteropServices;
+public class ContractWin {
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  public static string FrontTitle(){ var s = new StringBuilder(1024); GetWindowText(GetForegroundWindow(), s, 1024); return s.ToString(); }
+}
+"@
+  }
+  $name = [IO.Path]::GetFileName($p)
+  $sh = New-Object -ComObject WScript.Shell
+  $until = (Get-Date).AddSeconds(20)
+  while((Get-Date) -lt $until){
+    Start-Sleep -Milliseconds 400
+    if([ContractWin]::FrontTitle().StartsWith($name)){
+      Start-Sleep -Milliseconds 1200
+      if([ContractWin]::FrontTitle().StartsWith($name)){ [Windows.Forms.SendKeys]::SendWait('^p'); return @{ ok=$true; printed=$true } }
+    } else { try { [void]$sh.AppActivate($name) } catch {} }
+  }
+  return @{ ok=$true; printed=$false }
+}
 function Handle-WriteFile([string]$path, [byte[]]$bytes){
   if(-not $path){ throw '저장할 파일 경로가 없습니다.' }
   if(-not $bytes -or $bytes.Length -lt 100){ throw '저장할 내용이 비어 있습니다.' }
@@ -27844,6 +27958,7 @@ function Handle-Context($ctx){
       '/profitledger/write' { Handle-ProfitLedgerWrite $body }
       '/omlist/write'     { Handle-OMListWrite $body }
       '/docno/reserve'    { Handle-DocNoReserve $body }
+      '/contractopen'     { Handle-ContractOpen $body }
       '/lunchdup/save'    {
         # 법인카드 탭의 "점심체크와 겹치는 식대" 결과를 이 PC에 남긴다 — 점심식대 기안서 예약작업이 특이건 칸을 채울 때 읽음.
         # 받은 글을 정해진 폴더의 이중사용_YYYY-MM.json 에만 쓴다(다른 경로는 받지 않음).
