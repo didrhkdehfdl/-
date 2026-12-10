@@ -4529,7 +4529,7 @@ function renderSalesLedgerPanel(c){
   return `
     <div class="table-wrap" style="padding:16px; margin-bottom:16px;">
       <div style="font-size:12.5px; color:var(--muted); line-height:1.7; margin-bottom:10px;">
-        "기안지"·"영업비(지에스이)" 시트에 이 건의 내용을 채워서, 이 건 하나만 담은 새 엑셀 파일로 내려받습니다(누적 아님 — 건마다 독립된 파일).
+        "기안지"·"영업비(지에스이)" 시트에 이 건의 내용을 채워서, 이 건 하나만 담은 새 엑셀 파일을 기안서 폴더에 저장합니다. 저장하지 못하면 다운로드 폴더에 받습니다(누적 아님 — 건마다 독립된 파일).
         지출결의서는 기안지를 그대로 참조하는 구조라 따로 채울 필요가 없습니다. 다른 시트·수식·서식은 건드리지 않습니다.
         건마다 새 파일을 만드는 방식이라, 양식 파일은 한 번 올려두면 계속 기억해서 씁니다.
       </div>
@@ -4541,10 +4541,40 @@ function renderSalesLedgerPanel(c){
       ${s.error ? `<div style="margin-top:10px; padding:10px 12px; border-radius:6px; background:rgba(255,80,80,0.12); border:1px solid rgba(255,80,80,0.4); color:#ff9d9d; font-size:12px; white-space:pre-line;">${escapeHtml(s.error)}</div>` : ''}
       ${s.message ? `<div style="margin-top:10px; padding:10px 12px; border-radius:6px; background:rgba(120,200,140,0.1); border:1px solid rgba(120,200,140,0.35); color:#8fd6a4; font-size:12px; white-space:pre-line;">${escapeHtml(s.message)}</div>` : ''}
       <div style="margin-top:12px;">
-        <button id="salesLedgerWriteBtn" style="padding:9px 16px; border-radius:7px; border:none; background:var(--gold); color:#fff; font-size:12.5px; font-weight:600; cursor:pointer;" ${(!s.buffer || s.busy)?'disabled':''}>${s.busy?'처리중…':'기록하고 다운로드'}</button>
+        <button id="salesLedgerWriteBtn" style="padding:9px 16px; border-radius:7px; border:none; background:var(--gold); color:#fff; font-size:12.5px; font-weight:600; cursor:pointer;" ${(!s.buffer || s.busy)?'disabled':''}>${s.busy?'처리중…':'기록하고 기안서 폴더에 저장'}</button>
       </div>
     </div>
   `;
+}
+// 만든 영업비 정산 파일을 기안서 폴더(문서번호의 해)에 저장한다. 반환: { saved, text }.
+// 저장하지 못하면 이유를 돌려주고, 부른 쪽에서 예전처럼 다운로드한다.
+const SALES_DRAFT_HELPER_MIN = 77;
+async function saveSalesDraftToFolder(c, fileName, blob){
+  const docNo = String(c.docNo||'').trim();
+  const m = docNo.match(/^[A-Za-z]+-(\d{4})-\d+$/);
+  if(!m) return { saved:false, text:'문서번호가 없어(또는 형식이 달라) 기안서 폴더에는 넣지 않았습니다. 문서번호를 받은 뒤 다시 눌러 주세요.' };
+  try{
+    await checkExcelHelper();
+    if(!excelHelperRunning) return { saved:false, text:'엑셀 도우미가 꺼져 있어 기안서 폴더에 넣지 못했습니다.' };
+    if(excelHelperVersion < SALES_DRAFT_HELPER_MIN) return { saved:false, text:`엑셀 도우미가 예전 버전(v${excelHelperVersion})이라 기안서 폴더에 넣지 못했습니다. 자동으로 새 버전으로 바뀌니 잠시 뒤 다시 눌러 주세요.` };
+    const dir = salesDraftDirFor(m[1]);
+    const r = await excelHelperCall('/listfiles', { dirs:[dir] }, 60000);
+    const d = (r.dirs||[])[0];
+    if(!d || !d.ok) return { saved:false, text:`기안서 폴더를 찾지 못했습니다: ${dir}` };
+    const up = docNo.toUpperCase();
+    const same = (d.files||[]).map(f=>f.name).filter(n => n.toUpperCase().startsWith(up) && !/^\d/.test(n.slice(up.length)));
+    let route = '/draftsave';
+    if(same.includes(fileName)){
+      if(!confirm(`기안서 폴더에 같은 파일이 이미 있습니다.\n\n${fileName}\n\n새로 만든 파일로 바꿀까요?\n(지금 파일은 사본모음에 남깁니다. 그 파일에 직접 고친 내용은 새 파일에는 없습니다.)`)) return { saved:false, text:'기안서 폴더의 파일은 그대로 두었습니다.' };
+      route = '/draftoverwrite';
+    } else if(same.length){
+      if(!confirm(`기안서 폴더에 ${docNo} 파일이 이미 있습니다.\n\n${same.join('\n')}\n\n그대로 두고 새 파일도 넣을까요?`)) return { saved:false, text:'기안서 폴더에는 넣지 않았습니다.' };
+    }
+    const path = dir + '\\' + fileName;
+    const res = await excelHelperJson(await excelHelperFetch(route, { headers:{ 'Content-Type':'application/octet-stream', 'X-File-Path': encodeURIComponent(path) }, body: await blob.arrayBuffer() }, 2*60*1000));
+    if(!res.saved) return { saved:false, text:'기안서 폴더에 같은 파일이 있어 넣지 않았습니다.' };
+    return { saved:true, text:`기안서 폴더에 저장했습니다.\n${path}` };
+  }catch(e){ return { saved:false, text:'기안서 폴더에 넣지 못했습니다: ' + (e.message||e) }; }
 }
 function wireSalesLedgerPanel(c){
   const s = salesLedgerState;
@@ -4569,15 +4599,21 @@ function wireSalesLedgerPanel(c){
       if(result.error){
         s.error = result.error;
       }else{
-        const url = URL.createObjectURL(result.blob);
-        const a = document.createElement('a');
-        a.href = url;
         const rawName = `${c.docNo||''} ${(c.title||computeAutoTitle(c)).replace(/^'/,'')}`.trim();
         const safeName = rawName.replace(/[\\/:*?"<>|]/g, ' ').replace(/\s+/g,' ').trim() || '영업비_정산';
-        a.download = `${safeName}.xlsx`;
-        document.body.appendChild(a); a.click(); a.remove();
-        URL.revokeObjectURL(url);
-        s.message = result.message;
+        const put = await saveSalesDraftToFolder(c, `${safeName}.xlsx`, result.blob);
+        if(put.saved){
+          s.message = put.text + (result.message ? '\n' + String(result.message).replace(/다운로드/g,'저장') : '');
+        } else {
+          const url = URL.createObjectURL(result.blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${safeName}.xlsx`;
+          document.body.appendChild(a); a.click(); a.remove();
+          URL.revokeObjectURL(url);
+          s.message = result.message;
+          s.error = put.text + '\n파일은 다운로드 폴더에 받았습니다.';
+        }
       }
     }catch(err){
       s.error = '기록 중 오류가 발생했습니다: '+err.message;
@@ -16316,7 +16352,7 @@ const EXCEL_HELPER_ROUTE_LABELS = {
   '/cardmaster/carmap':'통합본 차량매핑', '/cardmaster/alignlayout':'통합본 양식 맞추기', '/omlist/write':'O&M 리스트 엑셀 반영',
   '/sagup/write':'사급 실적리스트 엑셀 반영', '/docno/reserve':'문서번호 대장(한글)에서 번호 받기', '/lunchdup/save':'점심체크 중복 결과를 이 PC에 남기기', '/profitledger/write':'사급 건별 정산 엑셀 반영', '/corpcard/write':'법인카드 PC 파일 저장',
   '/corpcard/reportpdf':'사용내역서 PDF 만들기', '/readvalues':'엑셀 파일 읽기', '/read':'엑셀 파일 읽기', '/write':'엑셀 파일 저장',
-  '/prestige/write':'품위유지비 엑셀 반영', '/pick':'파일 선택 창', '/latestfile':'최신 파일 찾기',
+  '/prestige/write':'품위유지비 엑셀 반영', '/pick':'파일 선택 창', '/draftsave':'기안서 폴더에 저장', '/draftoverwrite':'기안서 폴더에 저장', '/latestfile':'최신 파일 찾기',
 };
 (function(){
   let el = null, busy = false, expanded = false, lastPing = 0;
@@ -25213,7 +25249,7 @@ fbAuth.onAuthStateChanged(async (user) => {
 $ErrorActionPreference = 'Stop'
 $Port = 39217
 $AllowedOrigin = '__ALLOWED_ORIGIN__'
-$Version = '76'
+$Version = '77'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -27702,6 +27738,26 @@ function Handle-Context($ctx){
       $global:pendingSelfUpdate = $dest
       Log "자동 업데이트: v$Version → v$newVer ($dest)"
       Send-Json $ctx @{ ok=$true; version=$newVer; path=$dest } 200; return
+    }
+    if($route -eq '/draftsave' -or $route -eq '/draftoverwrite'){
+      # 앱이 만든 기안서를 공용 기안서 폴더에 저장한다. 엑셀 창은 건드리지 않는다(열려 있는 파일을 닫지 않음).
+      # /draftsave 는 같은 이름이 있으면 쓰지 않고 exists 를 돌려주고, /draftoverwrite 는 사본을 남기고 덮어쓴다.
+      $path = [Uri]::UnescapeDataString([string]$req.Headers['X-File-Path'])
+      Log "$route $path"
+      $ms = New-Object IO.MemoryStream; $req.InputStream.CopyTo($ms); $bytes = $ms.ToArray()
+      if($path -notmatch '\\\d{4}\\기안서\\[^\\/]+\.xlsx$' -or $path -match '\.\.'){ throw "기안서 폴더의 엑셀 파일만 저장할 수 있습니다: $path" }
+      if($bytes.Length -lt 100){ throw '저장할 내용이 비어 있습니다.' }
+      if(-not (Test-Path -LiteralPath ([IO.Path]::GetDirectoryName($path)))){ throw "기안서 폴더를 찾을 수 없습니다: $([IO.Path]::GetDirectoryName($path))" }
+      if(Test-Path -LiteralPath $path){
+        if($route -eq '/draftsave'){ Send-Json $ctx @{ ok=$true; saved=$false; exists=$true } 200; return }
+        [void](Backup-File $path '기안서')
+        try { [IO.File]::WriteAllBytes($path, $bytes) }
+        catch { throw "기안서 폴더의 같은 파일이 열려 있어 바꾸지 못했습니다. 닫고 다시 눌러 주세요. ($($_.Exception.Message))" }
+      } else {
+        $fs = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+        try { $fs.Write($bytes, 0, $bytes.Length) } finally { $fs.Close() }
+      }
+      Send-Json $ctx @{ ok=$true; saved=$true; path=$path } 200; return
     }
     if($route -eq '/writefile'){
       # 파일 내용은 JSON이 아니라 그대로(바이트) 받는다 — 큰 파일도 문제없게.
