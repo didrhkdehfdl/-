@@ -22686,7 +22686,7 @@ function updateSalesBankWarn(c){
 // 기안서 폴더는 엑셀 도우미(/listfiles)로 파일 이름만 본다(파일은 열지 않음).
 const SALES_PENDING_DISMISS_KEY = 'sales-pending-dismissed-v1';
 const SALES_PENDING_NO_AGENT = /^(사무실|회사|본사|직영|없음|-)$/;
-const salesPending = { files: null, dirs: [], at: 0, error: '', scanning: false, casesReady: false, dismissed: null, open: true };
+const salesPending = { files: null, dirs: [], at: 0, error: '', scanning: false, casesReady: false, dismissed: null, open: true, unchecked: new Set() };   // unchecked: 체크를 푼 사람(다시 그려도 유지)
 // ---- 문서번호 대장(한글)에서 번호 받기 (2026-12-08) ----
 // 엑셀 도우미 v74 의 /docno/reserve 가 W:\…\YYYY\1.기안지 문서번호 발행(YYYY년).hwp 의 마지막 번호 아래 빈 줄에
 // 번호·날짜·작성자·제목을 적고 저장한 뒤 번호를 돌려준다. 같은 제목이 대장에 이미 있으면 새로 적지 않고 그 번호를 준다.
@@ -22857,11 +22857,12 @@ function renderSalesPendingBox(){
         <div style="margin-top:10px; border-top:1px solid var(--line); padding-top:8px;">
           <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
             <b style="font-size:13px;">${escapeHtml(salesAgentLabel(g.key))}</b><span style="font-size:12px; color:var(--muted);">${g.rows.length}명 · 입금 ${won(g.rows.reduce((s,r)=>s+(Number(r.deposit)||0),0))}원</span>
-            <button class="sales-pending-make" data-key="${escapeHtml(g.key)}" style="${btn} border:1px solid var(--gold); color:var(--gold); font-weight:600;">이 ${g.rows.length}명 영업비 정산 만들기</button>
+            <button class="sales-pending-make" data-key="${escapeHtml(g.key)}" style="${btn} border:1px solid var(--gold); color:var(--gold); font-weight:600;"></button>
+            <label style="font-size:11.5px; color:var(--muted); cursor:pointer; display:inline-flex; align-items:center; gap:4px;"><input type="checkbox" class="sales-pending-all" data-key="${escapeHtml(g.key)}"> 모두 선택</label>
           </div>
           <table style="width:100%; border-collapse:collapse; margin-top:6px; font-size:12px;">
             ${g.rows.map(r=>`<tr style="border-bottom:1px dashed var(--line);">
-              <td style="padding:3px 6px; width:22px;"><input type="checkbox" class="sales-pending-pick" data-key="${escapeHtml(g.key)}" data-row="${escapeHtml(r.id)}" checked title="빼고 만들려면 체크를 푸세요"></td>
+              <td style="padding:3px 6px; width:22px;"><input type="checkbox" class="sales-pending-pick" data-key="${escapeHtml(g.key)}" data-row="${escapeHtml(r.id)}" ${salesPending.unchecked.has(salesPendingKey(r)) ? '' : 'checked'} title="빼고 만들려면 체크를 푸세요"></td>
               <td style="padding:3px 6px; white-space:nowrap;">${escapeHtml(r.customer)}</td>
               <td style="padding:3px 6px; color:var(--muted); white-space:nowrap;">시공 ${escapeHtml(firstDateOf(r.date)||'-')}</td>
               <td style="padding:3px 6px; color:var(--muted); white-space:nowrap;">입금 ${escapeHtml(String(r.depositDate||'-').split('\n').join(', '))} · ${won(r.deposit)}원</td>
@@ -22882,8 +22883,26 @@ function renderSalesPendingBox(){
     try{ await saveFileToStorage(SALES_PENDING_DISMISS_KEY, '[]'); }catch(e){}
   };
   box.querySelectorAll('.sales-pending-dismiss').forEach(b=>b.onclick = () => { const r = rowById(b.dataset.row); if(r) dismissSalesPending(r); });
+  const picksOf = key => [...box.querySelectorAll('.sales-pending-pick')].filter(x=>x.dataset.key === key);
+  // 버튼 글자에 체크한 사람 수·입금 합계를 보여 주고, 한 명도 없으면 누를 수 없게 한다.
+  const refreshPicks = () => {
+    box.querySelectorAll('.sales-pending-make').forEach(b=>{
+      const on = picksOf(b.dataset.key).filter(x=>x.checked);
+      const sum = on.reduce((t,x)=>t + (Number((rowById(x.dataset.row)||{}).deposit)||0), 0);
+      b.textContent = on.length ? `체크한 ${on.length}명 영업비 정산 만들기 (입금 ${won(sum)}원)` : '체크한 사람 없음';
+      b.disabled = !on.length; b.style.opacity = on.length ? '' : '.5';
+    });
+    box.querySelectorAll('.sales-pending-all').forEach(a=>{
+      const all = picksOf(a.dataset.key), n = all.filter(x=>x.checked).length;
+      a.checked = n === all.length; a.indeterminate = n > 0 && n < all.length;
+    });
+  };
+  const rememberPick = x => { const r = rowById(x.dataset.row); if(!r) return; const k = salesPendingKey(r); if(x.checked) salesPending.unchecked.delete(k); else salesPending.unchecked.add(k); };
+  box.querySelectorAll('.sales-pending-pick').forEach(x=>x.onchange = () => { rememberPick(x); refreshPicks(); });
+  box.querySelectorAll('.sales-pending-all').forEach(a=>a.onchange = () => { picksOf(a.dataset.key).forEach(x=>{ x.checked = a.checked; rememberPick(x); }); refreshPicks(); });
+  refreshPicks();
   box.querySelectorAll('.sales-pending-make').forEach(b=>b.onclick = () => {
-    const picks = [...box.querySelectorAll('.sales-pending-pick')].filter(x=>x.dataset.key === b.dataset.key && x.checked).map(x=>rowById(x.dataset.row)).filter(Boolean);
+    const picks = picksOf(b.dataset.key).filter(x=>x.checked).map(x=>rowById(x.dataset.row)).filter(Boolean);
     if(!picks.length){ alert('체크된 사람이 없습니다.'); return; }
     createSalesCaseFromRows(picks);
   });
