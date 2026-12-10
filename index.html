@@ -22925,7 +22925,7 @@ function renderSalesPendingBox(){
     box.querySelectorAll('.sales-pending-make').forEach(b=>{
       const on = picksOf(b.dataset.key).filter(x=>x.checked);
       const sum = on.reduce((t,x)=>t + (Number((rowById(x.dataset.row)||{}).deposit)||0), 0);
-      b.textContent = on.length ? `체크한 ${on.length}명 영업비 정산 만들기 (입금 ${won(sum)}원)` : '체크한 사람 없음';
+      b.textContent = on.length ? `체크한 ${on.length}명 영업비 정산·이윤정산 만들기 (입금 ${won(sum)}원)` : '체크한 사람 없음';
       b.disabled = !on.length; b.style.opacity = on.length ? '' : '.5';
     });
     box.querySelectorAll('.sales-pending-all').forEach(a=>{
@@ -22940,12 +22940,43 @@ function renderSalesPendingBox(){
   box.querySelectorAll('.sales-pending-make').forEach(b=>b.onclick = () => {
     const picks = picksOf(b.dataset.key).filter(x=>x.checked).map(x=>rowById(x.dataset.row)).filter(Boolean);
     if(!picks.length){ alert('체크된 사람이 없습니다.'); return; }
-    createSalesCaseFromRows(picks);
+    if(b.disabled) return;
+    b.disabled = true;   // 두 번 눌려 두 건 만들어지지 않게
+    (async ()=>{
+      try{ await createSalesCaseFromRows(picks); }
+      catch(e){ b.disabled = false; alert('영업비 정산을 만들지 못했습니다: ' + (e.message||e)); return; }
+      try{
+        const { made, skipped } = await createMissingProfitCasesFromRows(picks);
+        showLedgerToast([made.length ? `사업 이윤정산도 ${made.length}건 만들었습니다: ${made.join(', ')}` : '',
+          skipped.length ? `이미 이윤정산이 있어 건너뛴 사람: ${skipped.join(', ')}` : ''].filter(Boolean).join('\n'), false);
+      }catch(e){ alert('영업비 정산은 만들었지만 사업 이윤정산은 만들지 못했습니다: ' + (e.message||e)); }
+    })();
   });
 }
 
 // Creates a single 영업비 정산 case containing one record per given row —
 // used for both single-row and multi-select bulk settlement.
+// 영업비 정산을 만든 행들의 사업 이윤정산도 만든다(입금됐는데 정산 안 된 사람 상자에서 씀). 이미 이윤정산이 있는 사람은 건너뛴다.
+// 영업비 정산을 저장한 뒤에 불러야 그 건의 지급금·공제가 이윤정산에 그대로 들어간다. 화면은 옮기지 않는다.
+async function createMissingProfitCasesFromRows(rows){
+  await loadAllProfitCases();
+  const nm = v => salesNameTokens(v)[0] || String(v||'').replace(/\s+/g,'');
+  const existing = row => (state.cases||[]).some(entry=>{
+    if(entry.caseType !== 'profit') return false;
+    const p = caseCache[entry.id];
+    if(!p) return !!nm(row.customer) && nm(entry.title||'').includes(nm(row.customer));   // 내용을 못 불러온 건은 제목으로 본다
+    if(row.id && p.sourceRowId === row.id) return true;
+    const a = firstDateOf(p.constructionDate), b = firstDateOf(row.date);
+    return !!nm(row.customer) && nm(p.customer) === nm(row.customer) && (!a || !b || a === b);
+  });
+  const made = [], skipped = [];
+  rows.forEach(row=>{
+    if(existing(row)){ skipped.push(row.customer); return; }
+    persistCase(buildProfitCaseFromRow(row));
+    made.push(row.customer);
+  });
+  return { made, skipped };
+}
 async function createSalesCaseFromRows(rows){
   if(!rows || rows.length===0) return;
   const c = newCase();
