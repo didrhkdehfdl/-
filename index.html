@@ -24412,7 +24412,7 @@ function scanForResizableTables(){
 // 방향키·Enter·Tab 이동, Shift/드래그 범위 선택(합계·평균), Ctrl+C/X/V, Delete, Ctrl+Z/Y, Ctrl+D/R 채우기.
 // 화면 글자만 바꾸는 게 아니라 입력칸에 값을 넣고 input·change를 보내므로 저장·엑셀 기록은 직접 친 것과 똑같이 돌아간다.
 // 표는 저장할 때마다 통째로 다시 그려지므로 칸을 요소가 아니라 "표 + 행 id + 열 번호"로 기억한다.
-const grid = { td:null, sig:'', pos:null, cur:null, el:null, mode:'ready', startVal:'', dirty:false, orphan:null,
+const grid = { td:null, sig:'', pos:null, anchor:null, cur:null, ext:false, ime:null, el:null, mode:'ready', startVal:'', dirty:false, orphan:null,
   drag:false, pendingSelect:false, busy:false, hl:[], undo:[], redo:[] };
 const gridNorm = v => String(v==null?'':v).replace(/\r/g,'').replace(/,/g,'').trim();
 const GRID_SKIP_TYPES = ['checkbox','radio','hidden','button','submit','file','color'];
@@ -24485,13 +24485,14 @@ function gridFind(pos, sig){
 function gridFields(td){ return [...td.querySelectorAll('input, select, textarea')].filter(el => gridIsField(el) && el.offsetParent !== null); }
 // ---- 선택 표시 ----
 function gridRange(){
-  const a = gridFind(grid.pos), b = gridFind(grid.cur) || a;
+  const a = gridFind(grid.anchor || grid.pos), b = gridFind(grid.cur) || a;
   if(!a) return null;
   const rows = gridRows(a.closest('table'));
   const r1 = rows.indexOf(a.parentElement), r2 = rows.indexOf(b.parentElement);
   return { rows, r1: Math.min(r1,r2), r2: Math.max(r1,r2), c1: Math.min(a.cellIndex,b.cellIndex), c2: Math.max(a.cellIndex,b.cellIndex) };
 }
-const gridIsMulti = () => !!(grid.cur && grid.pos && (grid.cur.col !== grid.pos.col || grid.cur.ri !== grid.pos.ri || grid.cur.rk !== grid.pos.rk));
+const gridIsMulti = () => { const a = grid.anchor || grid.pos, b = grid.cur; return !!(a && b && (b.col !== a.col || b.ri !== a.ri || b.rk !== a.rk)); };
+const gridOne = () => { grid.anchor = grid.cur = grid.pos; grid.ext = false; };   // 범위를 풀고 활성 칸 하나만
 function gridPaint(){
   grid.hl.forEach(td => td.classList.remove('cell-selected'));
   document.querySelectorAll('td.cell-active').forEach(td => td.classList.remove('cell-active'));
@@ -24505,7 +24506,7 @@ function gridPaint(){
   updateCellSelectionBar(grid.hl);
 }
 function clearCellSelection(){
-  Object.assign(grid, { td:null, pos:null, cur:null, el:null, mode:'ready', dirty:false, drag:false, pendingSelect:false });
+  Object.assign(grid, { td:null, pos:null, anchor:null, cur:null, ext:false, el:null, mode:'ready', dirty:false, drag:false, pendingSelect:false });
   gridPaint();
 }
 function gridShow(td){ td.scrollIntoView({ block:'nearest', inline:'nearest' }); }
@@ -24514,7 +24515,7 @@ function gridSelectText(el){ try{ if(el.tagName !== 'SELECT' && el.type !== 'dat
 function gridSet(td, focus, field){
   const pos = gridPosOf(td);
   if(!pos) return false;
-  grid.td = td; grid.pos = pos; grid.cur = pos; grid.mode = 'ready'; grid.dirty = false;
+  grid.td = td; grid.pos = pos; gridOne(); grid.mode = 'ready'; grid.dirty = false;
   grid.sig = gridSig(td.closest('table'));
   const el = field || gridFields(td).find(x => !x.disabled) || null;
   grid.el = el;
@@ -24568,13 +24569,13 @@ function gridRestore(){
   if(!td) return;
   const ae = document.activeElement;
   if(ae && ae !== document.body && !td.contains(ae)){ clearCellSelection(); return; }
-  const old = grid.el, cur = grid.cur, mode = grid.mode, dirty = grid.dirty, startVal = grid.startVal;
+  const old = grid.el, cur = grid.cur, anchor = grid.anchor, ext = grid.ext, mode = grid.mode, dirty = grid.dirty, startVal = grid.startVal;
   const typed = old && dirty ? old.value : null;
   let caret = null; try{ caret = old && [old.selectionStart, old.selectionEnd]; }catch(e){}
   grid.td = td;
   if(grid.busy || !old){ gridPaint(); return; }
   gridSet(td, true);
-  grid.cur = cur; grid.mode = mode;
+  grid.cur = cur; grid.anchor = anchor; grid.ext = ext; grid.mode = mode;
   const el = grid.el;
   if(el && typed !== null){
     if(el.value !== typed){ el.value = typed; grid.orphan = el; }
@@ -24638,8 +24639,8 @@ async function gridApply(list, opts){
   } finally { grid.busy = false; }
   if(!opts.noRecord && done.length){ grid.undo.push(done); if(grid.undo.length > 100) grid.undo.shift(); grid.redo = []; }
   if(opts.note || skipped) showLedgerToast([opts.note, skipped ? `${skipped}칸은 넣지 못했습니다(고칠 수 없는 칸이거나 형식이 다름).` : ''].filter(Boolean).join('\n'));
-  const keep = grid.cur, td = grid.pos && gridFind(grid.pos);
-  if(td){ gridSet(td, true); grid.cur = keep || grid.pos; gridPaint(); }
+  const keep = grid.cur, anchor = grid.anchor, td = grid.pos && gridFind(grid.pos);
+  if(td){ gridSet(td, true); grid.cur = keep || grid.pos; grid.anchor = anchor || grid.pos; gridPaint(); }
   return done;
 }
 async function gridUndo(redo){
@@ -24679,6 +24680,46 @@ function gridFill(right){   // Ctrl+D 아래로 / Ctrl+R 오른쪽으로 채우�
   }
   gridApply(list);
 }
+// 범위를 잡아 두고 Enter·Tab: 범위 안에서만 돌아다닌다(범위는 그대로).
+function gridCycle(step, byCol){
+  const g = gridRange(), now = gridFind(grid.pos);
+  if(!g || !now) return;
+  const list = [];
+  if(byCol) for(let r=g.r1; r<=g.r2; r++) for(let c=g.c1; c<=g.c2; c++) list.push(g.rows[r].cells[c]);
+  else for(let c=g.c1; c<=g.c2; c++) for(let r=g.r1; r<=g.r2; r++) list.push(g.rows[r].cells[c]);
+  const cells = list.filter(Boolean);
+  const td = cells[(cells.indexOf(now) + step + cells.length) % cells.length];
+  const { anchor, cur } = grid;
+  gridGo(gridPosOf(td));
+  if(grid.td){ grid.anchor = anchor; grid.cur = cur; gridPaint(); }
+}
+function gridSelectBox(rows, r1, c1, r2, c2){   // 활성 칸은 그대로 두고 범위만 잡는다
+  const at = (r, c) => gridPosOf(rows[r].cells[Math.min(c, rows[r].cells.length-1)]);
+  grid.anchor = at(r1, c1); grid.cur = at(r2, c2);
+  gridPaint();
+}
+async function gridEnterAll(el){   // Ctrl+Enter: 친 값을 선택한 칸 모두에
+  const v = el.value, n = grid.undo.length;
+  await gridApply(gridCells().flat().filter(td => gridFields(td).length).map(td => ({ pos:gridPosOf(td), v })));
+  const g = grid.undo.splice(n);   // 되돌리기 한 번에 모두 돌아가게
+  if(g.length) grid.undo.push(g.flat());
+}
+async function gridReplace(){   // Ctrl+H: 범위(없으면 표 전체)에서 찾아 바꾸기
+  const rows = gridRows(grid.td.closest('table')), multi = gridIsMulti();
+  const tds = multi ? gridCells().flat() : rows.flatMap(r => [...r.cells]);
+  const find = prompt(`[바꾸기] ${multi ? '선택한 범위' : '이 표 전체'}에서 찾을 글자`);
+  if(!find) return;
+  const to = prompt(`'${find}' 을(를) 무엇으로 바꿀까요? (비우면 지웁니다)`);
+  if(to === null) return;
+  const list = [];
+  tds.forEach(td => {
+    const f = gridFields(td);
+    if(f.length === 1 && f[0].tagName !== 'SELECT' && f[0].type !== 'date' && f[0].value.includes(find)) list.push({ pos:gridPosOf(td), v:f[0].value.split(find).join(to) });
+  });
+  if(!list.length){ showLedgerToast(`'${find}' 이(가) 들어 있는 칸이 없습니다.`); return; }
+  const done = await gridApply(list);
+  if(done.length) showLedgerToast(`${done.length}칸을 바꿨습니다. (Ctrl+Z로 되돌리기)`);
+}
 function gridToTsv(){
   const q = v => /[\t\n"]/.test(v) ? '"' + v.replace(/"/g,'""') + '"' : v;
   return gridCells().map(line => line.map(td => q(cellSelectionValueOf(td))).join('\t')).join('\r\n');
@@ -24711,7 +24752,8 @@ document.addEventListener('copy', e => {
   e.clipboardData.setData('text/plain', gridToTsv()); e.preventDefault();
 });
 document.addEventListener('cut', e => {
-  if(!gridHasKeys() || grid.mode !== 'ready' || !gridIsMulti()) return;
+  if(!gridHasKeys() || grid.mode !== 'ready') return;
+  if(!gridIsMulti() && grid.el && grid.el.tagName !== 'SELECT' && grid.el.type !== 'date') return;
   e.clipboardData.setData('text/plain', gridToTsv()); e.preventDefault();
   gridClearCells();
 });
@@ -24749,7 +24791,7 @@ document.addEventListener('mousedown', e => {
     e.preventDefault(); gridExtend(pos); return;
   }
   if(field && field === document.activeElement && grid.el === field){
-    if(gridIsMulti()){ grid.cur = grid.pos; gridPaint(); grid.pendingSelect = true; }   // 범위를 잡아 둔 상태였으면 한 칸 선택으로
+    if(gridIsMulti()){ gridOne(); gridPaint(); grid.pendingSelect = true; }   // 범위를 잡아 둔 상태였으면 한 칸 선택으로
     else grid.mode = 'edit';   // 한 번 더 누름 → 글자 고치기
     grid.drag = !grid.dirty && field.tagName !== 'SELECT';   // 그대로 옆 칸까지 끌면 범위 선택
     return;
@@ -24821,29 +24863,68 @@ document.addEventListener('change', e => {
   grid.startVal = e.target.value; grid.dirty = false;
   if(e.target.tagName === 'SELECT') grid.mode = 'ready';
 }, true);
+// 한글을 조합하는 중에 누른 Enter·Tab·방향키는 글자만 확정되고 끝날 수 있다 — 뒤이어 진짜 키가 오지 않으면 대신 눌러 준다.
+document.addEventListener('compositionend', () => {
+  const k = grid.ime;
+  if(k) setTimeout(() => {
+    if(grid.ime !== k) return;
+    grid.ime = null;
+    if(k.el.isConnected && document.activeElement === k.el) k.el.dispatchEvent(new KeyboardEvent('keydown', { key:k.key, code:k.code, shiftKey:k.shiftKey, ctrlKey:k.ctrlKey, bubbles:true, cancelable:true }));
+  }, 60);
+});
+document.addEventListener('beforeinput', e => { if(grid.ime && e.target === grid.ime.el && /^insert(LineBreak|Paragraph)$/.test(e.inputType)) e.preventDefault(); });
 document.addEventListener('keydown', e => {
-  if(e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
-  if(!gridHasKeys()) return;
+  if(e.isComposing || e.keyCode === 229){
+    grid.ime = /^(Numpad)?Enter$|^Tab$|^Arrow/.test(e.code) && grid.el && document.activeElement === grid.el
+      ? { el:grid.el, key:e.code.replace('Numpad',''), code:e.code, shiftKey:e.shiftKey, ctrlKey:e.ctrlKey } : null;
+    return;
+  }
+  grid.ime = null;
+  if(e.defaultPrevented || !gridHasKeys()) return;
   const k = e.key, ctrl = e.ctrlKey || e.metaKey, el = grid.el && document.activeElement === grid.el ? grid.el : null;
   if(grid.busy){ e.preventDefault(); return; }
   const stop = () => e.preventDefault();
   const move = (dr, dc, jump) => { stop(); const p = gridTarget(grid.pos, dr, dc, jump); if(p) gridGo(p); };
   if(k === 'Escape'){
     if(el && grid.dirty){ stop(); el.value = grid.startVal; el.dispatchEvent(new Event('input', { bubbles:true })); grid.dirty = false; grid.orphan = null; grid.mode = 'ready'; gridSelectText(el); }
-    else if(gridIsMulti() || grid.mode === 'edit'){ grid.cur = grid.pos; grid.mode = 'ready'; if(el) gridSelectText(el); gridPaint(); }
+    else if(gridIsMulti() || grid.ext || grid.mode === 'edit'){ gridOne(); grid.mode = 'ready'; if(el) gridSelectText(el); gridPaint(); }
     else { if(el) el.blur(); clearCellSelection(); }
     return;
   }
   const editing = !!el && grid.mode === 'edit';
   if(k === 'Enter'){
-    if(e.altKey && el && el.tagName === 'TEXTAREA'){ stop(); document.execCommand('insertText', false, '\n'); grid.mode = 'edit'; return; }
-    if(ctrl || (editing && el.tagName === 'TEXTAREA')) return;
-    move(e.shiftKey ? -1 : 1, 0); return;
+    stop();
+    if(e.altKey){   // 칸 안 줄바꿈
+      if(el && el.tagName === 'TEXTAREA' && !el.readOnly){
+        if(grid.mode === 'ready') el.setSelectionRange(el.value.length, el.value.length);
+        document.execCommand('insertText', false, '\n'); grid.mode = 'edit';
+      }
+    }
+    else if(ctrl){ if(el) gridEnterAll(el); }
+    else if(gridIsMulti()) gridCycle(e.shiftKey ? -1 : 1, false);
+    else move(e.shiftKey ? -1 : 1, 0);
+    return;
   }
   if(k === 'Tab' && !ctrl && !e.altKey){
+    if(gridIsMulti()){ stop(); gridCycle(e.shiftKey ? -1 : 1, true); return; }
     const p = gridTarget(grid.pos, 0, e.shiftKey ? -1 : 1);
     if(p && p.col !== grid.pos.col){ stop(); gridGo(p); }
     return;
+  }
+  if(ctrl && e.code === 'KeyS'){
+    stop(); gridGo(grid.pos);
+    showLedgerToast('치던 내용을 적용했습니다. (이 앱은 칸을 벗어날 때마다 자동으로 저장합니다)'); return;
+  }
+  if(ctrl && e.code === 'Semicolon' && !e.altKey){   // Ctrl+; 오늘 날짜, Ctrl+Shift+; 지금 시각
+    stop();
+    const d = new Date(), p2 = n => String(n).padStart(2,'0');
+    const v = e.shiftKey ? `${p2(d.getHours())}:${p2(d.getMinutes())}` : `${d.getFullYear()}-${p2(d.getMonth()+1)}-${p2(d.getDate())}`;
+    if(el && grid.mode !== 'ready' && el.tagName !== 'SELECT' && el.type !== 'date') document.execCommand('insertText', false, v);
+    else gridApply([{ pos:grid.pos, v }]);
+    return;
+  }
+  if(e.altKey && k === 'ArrowDown' && el && (el.tagName === 'SELECT' || el.type === 'date')){
+    stop(); grid.mode = 'edit'; try{ el.showPicker(); }catch(err){} return;
   }
   if(k === 'F2' && el){
     stop(); grid.mode = 'edit';
@@ -24851,18 +24932,25 @@ document.addEventListener('keydown', e => {
     else try{ el.setSelectionRange(el.value.length, el.value.length); }catch(err){}
     return;
   }
-  if(editing || e.altKey) return;
+  if(editing) return;
+  const typed = !!el && grid.mode === 'typed', wide = e.shiftKey || grid.ext;
+  // Shift(또는 F8)면 범위를 늘리고, 아니면 옮긴다.
+  const goOrExtend = (dr, dc, jump) => { if(!wide) return move(dr, dc, jump); if(typed) return; stop(); gridExtend(gridTarget(grid.cur || grid.pos, dr, dc, jump)); };
+  if(e.altKey){ if(k === 'PageDown' || k === 'PageUp') goOrExtend(0, k === 'PageDown' ? 5 : -5); return; }
   const dir = { ArrowUp:[-1,0], ArrowDown:[1,0], ArrowLeft:[0,-1], ArrowRight:[0,1] }[k];
-  const typed = !!el && grid.mode === 'typed';
-  if(dir){
-    if(e.shiftKey){ if(typed) return; stop(); gridExtend(gridTarget(grid.cur || grid.pos, dir[0], dir[1], ctrl)); }
-    else move(dir[0], dir[1], ctrl);
+  if(dir){ goOrExtend(dir[0], dir[1], ctrl); return; }
+  if((k === 'PageDown' || k === 'PageUp') && !ctrl){ goOrExtend(k === 'PageDown' ? 10 : -10, 0); return; }
+  if(typed) return;   // 글자를 치는 중 — 나머지 키는 원래대로
+  if(k === 'Home' || k === 'End'){ goOrExtend(ctrl ? (k === 'Home' ? -1e6 : 1e6) : 0, k === 'Home' ? -1e6 : 1e6); return; }
+  if(k === 'F8'){ stop(); grid.ext = !grid.ext; showLedgerToast(grid.ext ? '선택 늘리기(F8) 켬 — 방향키로 범위를 늘립니다. Esc로 끕니다.' : '선택 늘리기(F8) 끔'); return; }
+  if(k === 'Backspace' && (ctrl || e.shiftKey)){ stop(); if(ctrl) grid.td.scrollIntoView({ block:'center', inline:'center' }); else { gridOne(); gridPaint(); } return; }
+  if((k === 'Delete' && !e.shiftKey) || (k === 'Backspace' && gridIsMulti())){ stop(); gridClearCells(); return; }
+  if(e.code === 'Space' && (ctrl !== e.shiftKey)){   // Ctrl+Space 열 전체, Shift+Space 행 전체
+    stop();
+    const g = gridRange();
+    if(g) ctrl ? gridSelectBox(g.rows, 0, g.c1, g.rows.length-1, g.c2) : gridSelectBox(g.rows, g.r1, 0, g.r2, 1e6);
     return;
   }
-  if(k === 'PageDown' || k === 'PageUp'){ move(k === 'PageDown' ? 10 : -10, 0); return; }
-  if(typed) return;   // 글자를 치는 중 — 나머지 키는 원래대로
-  if(k === 'Home' || k === 'End'){ move(ctrl ? (k === 'Home' ? -1e6 : 1e6) : 0, k === 'Home' ? -1e6 : 1e6); return; }
-  if(k === 'Delete' || (k === 'Backspace' && gridIsMulti())){ stop(); gridClearCells(); return; }
   if(k === ' ' && !el){
     const cb = grid.td.querySelectorAll('input[type="checkbox"]');
     stop(); if(cb.length === 1 && !cb[0].disabled) cb[0].click(); return;
@@ -24872,13 +24960,25 @@ document.addEventListener('keydown', e => {
   else if(e.code === 'KeyY' && grid.redo.length){ stop(); gridUndo(true); }
   else if(e.code === 'KeyD' && !e.shiftKey){ stop(); gridFill(false); }
   else if(e.code === 'KeyR' && !e.shiftKey && gridIsMulti()){ stop(); gridFill(true); }
-  else if(e.code === 'KeyA'){
+  else if(e.code === 'KeyH' && !e.shiftKey){ stop(); gridReplace(); }
+  else if(e.code === 'Quote'){   // Ctrl+' 바로 위 칸 값
     stop();
-    const rows = gridRows(grid.td.closest('table')), last = rows[rows.length-1];
-    const p0 = gridPosOf(rows[0].cells[0]);
-    grid.pos = p0; grid.td = rows[0].cells[0]; grid.el = null;
-    if(el) el.blur();
-    grid.cur = gridPosOf(last.cells[last.cells.length-1]); gridPaint();
+    const p = gridTarget(grid.pos, -1, 0), up = p && p.ri !== grid.pos.ri && gridFind(p);
+    if(up) gridApply([{ pos:grid.pos, v:cellSelectionValueOf(up) }]);
+  }
+  else if(e.code === 'Period'){   // Ctrl+. 범위의 네 모서리를 차례로
+    const g = gridRange();
+    if(!g || !gridIsMulti()) return;
+    stop();
+    const corners = [[g.r1,g.c1],[g.r1,g.c2],[g.r2,g.c2],[g.r2,g.c1]].map(([r,c]) => g.rows[r].cells[c]).filter((x,i,a) => x && a.indexOf(x) === i);
+    const { anchor, cur } = grid;
+    gridGo(gridPosOf(corners[(corners.indexOf(gridFind(grid.pos)) + 1) % corners.length]));
+    if(grid.td){ grid.anchor = anchor; grid.cur = cur; gridPaint(); }
+  }
+  else if((e.code === 'KeyA' && !e.altKey) || (e.code === 'Digit8' && e.shiftKey) || e.code === 'NumpadMultiply'){
+    stop();
+    const rows = gridRows(grid.td.closest('table'));
+    gridSelectBox(rows, 0, 0, rows.length-1, 1e6);
   }
 });
 {
