@@ -25888,7 +25888,7 @@ fbAuth.onAuthStateChanged(async (user) => {
 $ErrorActionPreference = 'Stop'
 $Port = 39217
 $AllowedOrigin = '__ALLOWED_ORIGIN__'
-$Version = '82'
+$Version = '83'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -26393,6 +26393,35 @@ function Invoke-ComMethod($obj, [string]$name, [object[]]$argList){
   $a = @($argList | ForEach-Object { if($null -ne $_ -and $_.psobject.BaseObject.GetType().Name -eq '__ComObject'){ $_.psobject.BaseObject } else { $_ } })
   return $o.GetType().InvokeMember($name, [Reflection.BindingFlags]::InvokeMethod, $null, $o, [object[]]$a)
 }
+# 칸보다 긴 글자를 낱말이 끊기지 않는 자리(띄어쓰기·괄호·쉼표 뒤, "주유소" 같은 말 앞)에서 줄을 나눈다.
+# $measure: 글자의 폭을 재는 스크립트블록, $max: 칸 폭. 나눌 자리가 없으면 글자 수로 나누되 마지막 줄에 1~2글자만 남지 않게 한다.
+$script:NaturalBreak = New-Object regex (@(
+  '(?<=\s)(?=\S)',
+  '(?<=[,/&·])(?=[^\s,/&·)])',
+  '(?<=주식회사)(?=[가-힣A-Za-z0-9])',
+  '(?<=\S)(?<!(?:^|\s)\([^()]{1,3}\))(?<=\))(?=[^\s),./])',
+  '(?<=[^\s(])(?=\((?!(?:주|유|사|재|합)\)))',
+  '(?<=[^\s(]{2})(?<!가스|전기|수소|공영|주유)(?=(?:주유소|충전소|휴게소|주차장|영업소|톨게이트|터미널|편의점|백화점|아울렛|서비스센터|정비공장|공업사|철물점|문구점|호텔|모텔|병원|약국|카페|베이커리|커피))'
+) -join '|')
+function Split-Natural([string]$text, [double]$max, [scriptblock]$measure){
+  $out = @()
+  foreach($line in ($text -split "`r?`n")){
+    if((& $measure $line) -le $max){ $out += $line; continue }
+    $cur = ''
+    foreach($tok in @($script:NaturalBreak.Split($line) | Where-Object { $_ -ne '' })){
+      if($cur -ne '' -and (& $measure ($cur + $tok).TrimEnd()) -gt $max){ $out += $cur.TrimEnd(); $cur = '' }
+      $cur += $tok
+      while((& $measure $cur.TrimEnd()) -gt $max -and $cur.Length -gt 3){
+        $n = $cur.Length - 1
+        while($n -gt 1 -and (& $measure $cur.Substring(0, $n)) -gt $max){ $n-- }
+        if($cur.TrimEnd().Length - $n -lt 3){ $n = [Math]::Max(1, $cur.TrimEnd().Length - 3) }
+        $out += $cur.Substring(0, $n); $cur = $cur.Substring($n)
+      }
+    }
+    if($cur.Trim() -ne ''){ $out += $cur.TrimEnd() }
+  }
+  return ($out -join "`n")
+}
 function Handle-CorpCardReportPdf($body){
   $path = [string]$body.path
   $monthName = [string]$body.month.name
@@ -26563,6 +26592,26 @@ function Handle-CorpCardReportPdf($body){
         while($cN + 1 -le $urCol + $urCols - 1 -and ([string](& $cellAt $box.v ($hdrRow - $urRow + 1) ($cN + 2 - $urCol))).Trim() -ne ''){ $cN++ }
         $dr = $ws.Range($ws.Cells.Item($firstData, $hdrCol), $ws.Cells.Item($lastData, $cN))
         Invoke-Retry { $dr.ShrinkToFit = $false; $dr.WrapText = $true } | Out-Null
+        # 칸보다 긴 글자는 낱말 중간이 아니라 자연스러운 자리에서 줄을 나눠 넣는다(복사본이라 원본 수식은 그대로).
+        try {
+          $bmp = New-Object Drawing.Bitmap 1, 1; $gfx = [Drawing.Graphics]::FromImage($bmp); $gfx.PageUnit = [Drawing.GraphicsUnit]::Point
+          $sf = New-Object Drawing.StringFormat ([Drawing.StringFormat]::GenericTypographic)
+          $sf.FormatFlags = $sf.FormatFlags -bor [Drawing.StringFormatFlags]::MeasureTrailingSpaces
+          for($j=$hdrCol; $j -le $cN; $j++){
+            $c0 = $ws.Cells.Item($firstData, $j)
+            $max = ([double]$c0.Width - 4) * 0.94
+            $fnt = New-Object Drawing.Font ([string]$c0.Font.Name), ([single][double]$c0.Font.Size)
+            $ms = { param($s) if([string]::IsNullOrEmpty($s)){ 0 } else { [double]$gfx.MeasureString($s, $fnt, 100000, $sf).Width } }
+            for($r=$firstData; $r -le $lastData; $r++){
+              $cl = $ws.Cells.Item($r, $j); $s = $cl.Value2
+              if($s -isnot [string] -or $s -eq ''){ continue }
+              $w = Split-Natural $s $max $ms
+              if($w -cne ($s -replace "`r`n", "`n")){ if($w -match "^[=+\-@']"){ $w = "'" + $w }; $cl.NumberFormat = '@'; Set-CellValue $cl $w }
+            }
+            $fnt.Dispose()
+          }
+          $gfx.Dispose(); $bmp.Dispose()
+        } catch { Log "줄 나누기 실패(엑셀 줄 넘김 그대로): $($_.Exception.Message)" }
         $hts = @(); for($r=$firstData; $r -le $lastData; $r++){ $hts += [double]$ws.Rows.Item($r).RowHeight }
         Invoke-Retry { [void]$dr.EntireRow.AutoFit() } | Out-Null
         for($r=$firstData; $r -le $lastData; $r++){
