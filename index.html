@@ -25888,7 +25888,7 @@ fbAuth.onAuthStateChanged(async (user) => {
 $ErrorActionPreference = 'Stop'
 $Port = 39217
 $AllowedOrigin = '__ALLOWED_ORIGIN__'
-$Version = '80'
+$Version = '81'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -26283,9 +26283,7 @@ function Handle-CorpCardWrite($body){
         $target = Get-MonthNum $name
         $src = ($monthSheets | Where-Object { $_.num -lt $target } | Sort-Object num -Descending | Select-Object -First 1)
         if(-not $src){ $src = ($monthSheets | Sort-Object num | Select-Object -First 1) }
-        Invoke-Retry { Copy-SheetAfter $src.ws } | Out-Null
-        # 복사본은 원본 바로 오른쪽(원본 순번 + 1)에 생긴다
-        $want = $src.ws.Index + 1; $ws = $null; foreach($t in $wb.Worksheets){ if($t.Index -eq $want){ $ws = $t } }
+        $ws = New-SheetCopy $wb $src.ws
         $ws.Name = $name
         $monthSheets += [pscustomobject]@{ ws=$ws; num=$target }
       }
@@ -26382,6 +26380,14 @@ function Copy-SheetAfter($ws){
   }
   throw "시트를 복사하지 못했습니다 — $($errs -join ' / ')"
 }
+# 시트를 복사하고 새로 생긴 시트를 돌려준다. 숨긴 시트(보고용 탭)를 복사하면 복사본이 바로 오른쪽이 아닌 곳에
+# 생길 수 있어서, 자리(Index)로 찾지 않고 복사 전에 없던 이름으로 찾는다.
+function New-SheetCopy($wb, $src){
+  $before = @{}; foreach($t in $wb.Worksheets){ $before[[string]$t.Name] = $true }
+  Invoke-Retry { Copy-SheetAfter $src } | Out-Null
+  foreach($t in $wb.Worksheets){ if(-not $before[[string]$t.Name]){ return $t } }
+  throw """$($src.Name)"" 시트를 복사했지만 새 시트를 찾지 못했습니다."
+}
 function Invoke-ComMethod($obj, [string]$name, [object[]]$argList){
   $o = if($obj -is [psobject]){ $obj.psobject.BaseObject } else { $obj }
   $a = @($argList | ForEach-Object { if($null -ne $_ -and $_.psobject.BaseObject.GetType().Name -eq '__ComObject'){ $_.psobject.BaseObject } else { $_ } })
@@ -26427,8 +26433,7 @@ function Handle-CorpCardReportPdf($body){
       if(-not $src){ $src = $reports[0] }
       $step = '보고용 시트 복사'
       # PowerShell의 COM 변환을 거치지 않고 엑셀에 바로 부탁한다(형식 변환 오류 방지).
-      Invoke-Retry { Copy-SheetAfter $src.ws } | Out-Null
-      $want = $src.ws.Index + 1; $ws = $null; foreach($t in $wb.Worksheets){ if($t.Index -eq $want){ $ws = $t } }
+      $ws = New-SheetCopy $wb $src.ws
       # 이름도 이번 달로("08월 보고용" → "09월 보고용")
       $m2 = [regex]::Match([string]$src.ws.Name, '(\d{1,2})(?=\s*월)')
       if($m2.Success){ try { $ws.Name = ([string]$src.ws.Name).Remove($m2.Index, $m2.Length).Insert($m2.Index, ([string]$num).PadLeft($m2.Length, '0')) } catch {} }
@@ -26489,6 +26494,19 @@ function Handle-CorpCardReportPdf($body){
         $lastData += $need; $totalRow += $need
         Invoke-Retry { [void]$ws.Range("A$($firstData):A$($lastData)").EntireRow.FillDown() } | Out-Null
         $note = ($note + " 보고용 시트 줄이 모자라 $need 줄을 늘렸습니다(내역 $want 건).").Trim()
+      }
+      elseif($cap -gt $want){
+        # 내역보다 많은 빈 줄("1월 0일 … 0")은 뺀다 — 합계·사용건수 수식의 범위도 엑셀이 같이 줄인다.
+        Invoke-Retry { [void]$ws.Range("A$($firstData + $want):A$($lastData)").EntireRow.Delete() } | Out-Null
+        $totalRow -= ($cap - $want); $lastData = $firstData + $want - 1
+      }
+      # 월 시트의 빈 칸을 가져온 수식은 0(날짜는 "1월 0일")으로 보인다 — 0은 보이지 않게 한다(금액 칸은 그대로).
+      for($j=$urCol; $j -le $urCol + $urCols - 1; $j++){
+        $ht = ([string](& $cellAt $box.v ($hdrRow - $urRow + 1) ($j - $urCol + 1))) -replace '\s',''
+        if($ht -eq '' -or $ht -match '금액|공급가|부가세'){ continue }
+        $cl = $ws.Cells.Item($firstData, $j)
+        $nf = if($ht -eq '날짜'){ 'm"월" d"일";;;@' } elseif(([string]$cl.NumberFormat) -match '#,##0'){ '#,##0;-#,##0;;@' } else { '0;-0;;@' }
+        try { $ws.Range($cl, $ws.Cells.Item($lastData, $j)).NumberFormat = $nf } catch { Log "0 감추기 실패: $($_.Exception.Message)" }
       }
     }
     # 오른쪽 위 "사용건수"·"합계사용금액(당월)" 칸을 아래 표의 하이패스 사용여부 열 오른쪽 선에서 나눈다:
