@@ -25888,7 +25888,7 @@ fbAuth.onAuthStateChanged(async (user) => {
 $ErrorActionPreference = 'Stop'
 $Port = 39217
 $AllowedOrigin = '__ALLOWED_ORIGIN__'
-$Version = '79'
+$Version = '80'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -26319,7 +26319,13 @@ function Handle-CorpCardWrite($body){
         for($c=0; $c -lt $cols.Count; $c++){
           $cell = $ws.Range(([string]$cols[$c].letter) + $r)
           $v = if($row){ $row[$c] } else { $null }
-          if($null -eq $v -or [string]$v -eq ''){ Invoke-Retry { [void]$cell.ClearContents() } | Out-Null; continue }
+          if($null -eq $v -or [string]$v -eq ''){
+            # 병합된 칸(1956 카드의 비고 Q:T 등)은 한 칸만 지우면 엑셀이 오류를 내므로 병합된 범위 전체를 지운다
+            # (첫 칸이 아니면 다른 칸의 내용이므로 그대로 둔다).
+            $area = $cell.MergeArea
+            if([int]$area.Row -eq [int]$cell.Row -and [int]$area.Column -eq [int]$cell.Column){ Invoke-Retry { [void]$area.ClearContents() } | Out-Null }
+            continue
+          }
           $t = [string]$cols[$c].type
           if($t -eq 'date'){
             $d = [datetime]::ParseExact([string]$v, 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
