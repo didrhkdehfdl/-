@@ -17655,6 +17655,7 @@ function buildCorpCardSheetPrintHtml(layout, card, month, dataRows){
     if(hpCol > 0 && hpCol < maxCol){
       rowNums.filter(r => r < headerRowNum && rows[r]).forEach(r => {
         Object.keys(rows[r].cells).map(Number).forEach(c => {
+          if(!rows[r].cells[c]) return;   // 앞에서 값 칸을 옮기며 없어진 칸 — 안 거르면 오류로 합계사용금액 줄까지 못 맞춘다
           const t = String(rows[r].cells[c].text||'').replace(/\s/g,'');
           if(!/^(사용건수|합계사용금액)/.test(t)) return;
           const sp = spanAt.get(`${r},${c}`) || { cs:1, rs:1 };
@@ -17944,7 +17945,7 @@ function buildCorpCardSheetPrintHtml(layout, card, month, dataRows){
       if(cs.size) fontSize = cs.size;
     }
     const isSummaryValue = summaryValueKeys.has(`${r},${c}`);
-    if(isSummaryValue) fontSize = Math.max(summaryValueFont || 11, 11) * 1.4;   // 건수·금액 숫자는 크게, 둘이 같은 크기로
+    if(isSummaryValue) fontSize = Math.max(summaryValueFont || 11, 11) * 2;   // 건수·금액 숫자는 크게, 둘이 같은 크기로
     // 표 맨 오른쪽·왼쪽 칸의 바깥 선은 엑셀에서 옆 칸(인쇄 범위 밖)의 선으로 그어져
     // 있는 경우가 많다. 그 칸은 그리지 않으므로 선만 가져온다.
     const spEdge = spanAt.get(`${r},${c}`);
