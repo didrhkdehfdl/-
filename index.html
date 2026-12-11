@@ -181,6 +181,9 @@
   .col-resize-handle.resizing{ background:rgba(212,175,85,.6); }
   /* 엑셀처럼 표의 칸을 끌어서 범위 선택했을 때의 표시 */
   td.cell-selected{ background:rgba(212,175,85,.20) !important; box-shadow:inset 0 0 0 1px rgba(212,175,85,.45); }
+  td.cell-active{ outline:2px solid #217346; outline-offset:-2px; }
+  #main table tbody td{ scroll-margin:48px 24px 24px 200px; }
+  body.grid-dragging, body.grid-dragging input, body.grid-dragging textarea{ user-select:none !important; cursor:cell; }
   #cellSelectionBar{
     position:fixed; right:18px; bottom:18px; z-index:9000; display:none; gap:14px; align-items:center;
     padding:9px 15px; border-radius:9px; border:1px solid var(--gold-dim);
@@ -24404,100 +24407,484 @@ function scanForResizableTables(){
   });
 }
 
-// ===== 엑셀처럼 표의 칸을 끌어서(드래그) 범위 선택하면 개수를 보여준다 =====
-// 표 안 대부분의 칸에는 입력칸(input/textarea)이 들어있어서, 그 위에서 시작한
-// 드래그는 원래대로 "글자 선택"이어야 한다(값을 고치려는 동작이니까). 그래서
-// 입력칸·버튼이 아닌 부분(예: 파일명처럼 글자만 있는 칸, 칸의 여백)에서 끌기
-// 시작했을 때만 범위 선택으로 동작한다. 시작한 칸과 지금 칸을 양 끝으로 하는
-// 직사각형을 선택 범위로 잡는 것도 엑셀과 같다.
-let cellSelectionAnchor = null;   // { row, col, table }
-let cellSelectionDragging = false;
+// ===== 표를 엑셀처럼 쓰기 (모든 탭의 목록 표 공통) =====
+// 칸을 한 번 누르면 "선택"(글자가 모두 잡혀서 그대로 치면 새로 써진다), 한 번 더 누르거나 F2·더블클릭하면 "고치기"(글자 사이 이동).
+// 방향키·Enter·Tab 이동, Shift/드래그 범위 선택(합계·평균), Ctrl+C/X/V, Delete, Ctrl+Z/Y, Ctrl+D/R 채우기.
+// 화면 글자만 바꾸는 게 아니라 입력칸에 값을 넣고 input·change를 보내므로 저장·엑셀 기록은 직접 친 것과 똑같이 돌아간다.
+// 표는 저장할 때마다 통째로 다시 그려지므로 칸을 요소가 아니라 "표 + 행 id + 열 번호"로 기억한다.
+const grid = { td:null, sig:'', pos:null, cur:null, el:null, mode:'ready', startVal:'', dirty:false, orphan:null,
+  drag:false, pendingSelect:false, busy:false, hl:[], undo:[], redo:[] };
+const gridNorm = v => String(v==null?'':v).replace(/\r/g,'').replace(/,/g,'').trim();
+const GRID_SKIP_TYPES = ['checkbox','radio','hidden','button','submit','file','color'];
+const gridIsField = el => !!el && /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) && !GRID_SKIP_TYPES.includes(el.type);
 function cellSelectionBarEl(){
   let bar = document.getElementById('cellSelectionBar');
-  if(!bar){
-    bar = document.createElement('div');
-    bar.id = 'cellSelectionBar';
-    document.body.appendChild(bar);
-  }
+  if(!bar){ bar = document.createElement('div'); bar.id = 'cellSelectionBar'; document.body.appendChild(bar); }
   return bar;
-}
-function clearCellSelection(){
-  document.querySelectorAll('td.cell-selected').forEach(td => td.classList.remove('cell-selected'));
-  const bar = document.getElementById('cellSelectionBar');
-  if(bar) bar.style.display = 'none';
 }
 // 칸에 실제로 들어있는 값 — 입력칸이 있으면 그 값을, 없으면 글자를 읽는다.
 function cellSelectionValueOf(td){
-  const field = td.querySelector('input:not([type="checkbox"]):not([type="color"]), select, textarea');
-  if(field) return String(field.value||'').trim();
+  const f = [...td.querySelectorAll('input, select, textarea')].filter(gridIsField);
+  if(f.length) return f.map(x => x.tagName === 'SELECT' ? (x.value ? x.options[x.selectedIndex].text : '') : x.value).map(x=>String(x||'').trim()).filter(Boolean).join('\n');
   return String(td.textContent||'').trim();
 }
 function updateCellSelectionBar(cells){
   const bar = cellSelectionBarEl();
   if(cells.length < 2){ bar.style.display = 'none'; return; }
+  const vals = cells.map(cellSelectionValueOf).filter(Boolean);
   const nums = [];
-  cells.forEach(td => {
-    const v = cellSelectionValueOf(td);
-    if(!v) return;
+  vals.forEach(v => {
     // "3,500,000원", "3,500,000" 처럼 쉼표·단위가 붙은 금액도 숫자로 읽는다.
-    const cleaned = v.replace(/[,\s원%]/g, '');
+    const cleaned = v.replace(/[,\s원%₩]/g, '');
     if(/^-?\d+(\.\d+)?$/.test(cleaned)) nums.push(Number(cleaned));
   });
-  const filled = cells.filter(td => cellSelectionValueOf(td)).length;
-  let html = `<span>선택 <b>${cells.length}</b>칸</span><span>값 있음 <b>${filled}</b></span>`;
+  let html = `<span>선택 <b>${cells.length}</b>칸</span><span>값 있음 <b>${vals.length}</b></span>`;
   if(nums.length){
     const sum = nums.reduce((a,b)=>a+b, 0);
-    const avg = sum / nums.length;
-    html += `<span>숫자 <b>${nums.length}</b></span><span>합계 <b>${fmtNum(Math.round(sum))}</b></span><span>평균 <b>${fmtNum(Math.round(avg))}</b></span>`;
+    const f = n => (Math.round(n*100)/100).toLocaleString('ko-KR');
+    html += `<span>숫자 <b>${nums.length}</b></span><span>합계 <b>${f(sum)}</b></span><span>평균 <b>${f(sum/nums.length)}</b></span><span>최소 <b>${f(Math.min(...nums))}</b></span><span>최대 <b>${f(Math.max(...nums))}</b></span>`;
   }
   bar.innerHTML = html;
   bar.style.display = 'flex';
 }
-function applyCellSelection(table, r1, c1, r2, c2){
-  const rowMin = Math.min(r1,r2), rowMax = Math.max(r1,r2);
-  const colMin = Math.min(c1,c2), colMax = Math.max(c1,c2);
-  document.querySelectorAll('td.cell-selected').forEach(td => td.classList.remove('cell-selected'));
-  const selected = [];
-  table.querySelectorAll('tbody tr').forEach((tr, ri) => {
-    if(ri < rowMin || ri > rowMax) return;
-    [...tr.cells].forEach((td, ci) => {
-      if(ci < colMin || ci > colMax) return;
-      td.classList.add('cell-selected');
-      selected.push(td);
-    });
-  });
-  updateCellSelectionBar(selected);
+// ---- 위치 ----
+function gridTableOk(table){
+  return !!table && !!table.closest('#main') && !table.closest('.print-page, .doc-page')
+    && !!(table.closest('.table-wrap') || table.querySelector('tbody input, tbody select, tbody textarea'));
 }
-function cellSelectionPosOf(td){
-  const tr = td.parentElement;
-  const table = tr.closest('table');
-  const tbody = tr.parentElement;
-  if(!table || !tbody || tbody.tagName !== 'TBODY') return null;
-  return { table, row: [...tbody.rows].indexOf(tr), col: td.cellIndex };
+function gridSig(table){
+  const wrap = table.closest('[id]');
+  return `${typeof state !== 'undefined' && state ? state.activeTab : ''}|${wrap ? wrap.id : ''}|${table.tHead ? table.tHead.textContent.replace(/\s+/g,'') : ''}`;
 }
-document.addEventListener('mousedown', (e)=>{
-  const td = e.target.closest && e.target.closest('#main .table-wrap table tbody td');
-  if(!td){ clearCellSelection(); return; }
-  // 입력칸·버튼 위에서 시작한 드래그는 원래 동작(글자 선택/클릭)에 맡긴다.
-  if(e.target.closest('input, select, textarea, button, a, label, .col-resize-handle')){ clearCellSelection(); return; }
-  const pos = cellSelectionPosOf(td);
+// 펼침 상세 줄처럼 한 칸으로 합쳐진 줄·숨긴 줄은 표의 행으로 치지 않는다.
+function gridRows(table){
+  return [...table.tBodies].flatMap(b=>[...b.rows]).filter(r => !r.hidden && r.style.display !== 'none' && r.cells.length && !(r.cells.length === 1 && r.cells[0].colSpan > 1));
+}
+function gridRowKey(tr){
+  if(tr.dataset.id || tr.dataset.rowId) return tr.dataset.id || tr.dataset.rowId;
+  const f = tr.querySelector('td [data-id]');
+  return f ? f.dataset.id : '';
+}
+function gridPosOf(td){
+  const table = td.closest('table');
+  if(!gridTableOk(table)) return null;
+  const ri = gridRows(table).indexOf(td.parentElement);
+  return ri < 0 ? null : { rk: gridRowKey(td.parentElement), ri, col: td.cellIndex };
+}
+function gridTable(sig){
+  if(grid.td && grid.td.isConnected && sig === grid.sig) return grid.td.closest('table');
+  return [...document.querySelectorAll('#main table')].find(t => gridTableOk(t) && gridSig(t) === sig) || null;
+}
+function gridFind(pos, sig){
+  const table = pos && gridTable(sig || grid.sig);
+  if(!table) return null;
+  const rows = gridRows(table);
+  const tr = pos.rk ? rows.find(r => gridRowKey(r) === pos.rk) : rows[pos.ri];
+  return tr ? tr.cells[Math.min(pos.col, tr.cells.length-1)] : null;
+}
+function gridFields(td){ return [...td.querySelectorAll('input, select, textarea')].filter(el => gridIsField(el) && el.offsetParent !== null); }
+// ---- 선택 표시 ----
+function gridRange(){
+  const a = gridFind(grid.pos), b = gridFind(grid.cur) || a;
+  if(!a) return null;
+  const rows = gridRows(a.closest('table'));
+  const r1 = rows.indexOf(a.parentElement), r2 = rows.indexOf(b.parentElement);
+  return { rows, r1: Math.min(r1,r2), r2: Math.max(r1,r2), c1: Math.min(a.cellIndex,b.cellIndex), c2: Math.max(a.cellIndex,b.cellIndex) };
+}
+const gridIsMulti = () => !!(grid.cur && grid.pos && (grid.cur.col !== grid.pos.col || grid.cur.ri !== grid.pos.ri || grid.cur.rk !== grid.pos.rk));
+function gridPaint(){
+  grid.hl.forEach(td => td.classList.remove('cell-selected'));
+  document.querySelectorAll('td.cell-active').forEach(td => td.classList.remove('cell-active'));
+  grid.hl = [];
+  if(!grid.td) { cellSelectionBarEl().style.display = 'none'; return; }
+  grid.td.classList.add('cell-active');
+  if(gridIsMulti()){
+    const g = gridRange();
+    if(g) for(let r=g.r1; r<=g.r2; r++) for(let c=g.c1; c<=g.c2; c++){ const td = g.rows[r].cells[c]; if(td){ td.classList.add('cell-selected'); grid.hl.push(td); } }
+  }
+  updateCellSelectionBar(grid.hl);
+}
+function clearCellSelection(){
+  Object.assign(grid, { td:null, pos:null, cur:null, el:null, mode:'ready', dirty:false, drag:false, pendingSelect:false });
+  gridPaint();
+}
+function gridShow(td){ td.scrollIntoView({ block:'nearest', inline:'nearest' }); }
+function gridSelectText(el){ try{ if(el.tagName !== 'SELECT' && el.type !== 'date') el.select(); }catch(e){} }
+// td를 활성 칸으로. focus면 그 안의 입력칸에 커서를 두고 글자를 모두 잡는다(한글 입력이 첫 글자부터 되게).
+function gridSet(td, focus, field){
+  const pos = gridPosOf(td);
+  if(!pos) return false;
+  grid.td = td; grid.pos = pos; grid.cur = pos; grid.mode = 'ready'; grid.dirty = false;
+  grid.sig = gridSig(td.closest('table'));
+  const el = field || gridFields(td).find(x => !x.disabled) || null;
+  grid.el = el;
+  grid.startVal = el ? el.value : '';
+  if(focus){
+    if(el){ el.focus({ preventScroll:true }); gridSelectText(el); }
+    else if(document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+    gridShow(td);
+  }
+  gridPaint();
+  return true;
+}
+// 지금 칸의 입력을 마치고(change → 저장, 표가 다시 그려질 수 있음) pos 위치로 간다.
+function gridGo(pos){
+  const sig = grid.sig;
+  if(grid.el && document.activeElement === grid.el) grid.el.blur();
+  const td = gridFind(pos, sig);
+  if(td) gridSet(td, true); else gridRestore();
+}
+function gridTarget(from, dr, dc, jump){
+  const td = gridFind(from);
+  if(!td) return null;
+  const rows = gridRows(td.closest('table'));
+  let r = rows.indexOf(td.parentElement), c = td.cellIndex;
+  const inside = (rr, cc) => rr >= 0 && rr < rows.length && cc >= 0 && cc < rows[rr].cells.length;
+  const filled = (rr, cc) => !!cellSelectionValueOf(rows[rr].cells[cc]);
+  if(jump && (dr || dc)){
+    const run = inside(r+dr, c+dc) && filled(r, c) && filled(r+dr, c+dc);
+    while(inside(r+dr, c+dc)){
+      if(run && !filled(r+dr, c+dc)) break;
+      r += dr; c += dc;
+      if(!run && filled(r, c)) break;
+    }
+  } else {
+    r = Math.max(0, Math.min(rows.length-1, r+dr));
+    c = Math.max(0, Math.min(rows[r].cells.length-1, c+dc));
+  }
+  return gridPosOf(rows[r].cells[c]);
+}
+function gridExtend(pos){
   if(!pos) return;
-  // 끌어서 선택하는 동안 브라우저가 글자까지 같이 잡아끌지 않게 한다.
-  e.preventDefault();
-  cellSelectionAnchor = pos;
-  cellSelectionDragging = true;
-  applyCellSelection(pos.table, pos.row, pos.col, pos.row, pos.col);
-});
-document.addEventListener('mouseover', (e)=>{
-  if(!cellSelectionDragging || !cellSelectionAnchor) return;
-  const td = e.target.closest && e.target.closest('#main .table-wrap table tbody td');
+  grid.cur = pos;
+  gridPaint();
+  const td = gridFind(pos);
+  if(td) gridShow(td);
+}
+// 저장·대사 등으로 표가 다시 그려져 활성 칸이 사라졌으면 같은 행·열을 찾아 되살린다(치던 글자도).
+function gridRestore(){
+  if(!grid.td || grid.td.isConnected) return;
+  const td = gridFind(grid.pos);
   if(!td) return;
-  const pos = cellSelectionPosOf(td);
-  if(!pos || pos.table !== cellSelectionAnchor.table) return;
-  applyCellSelection(pos.table, cellSelectionAnchor.row, cellSelectionAnchor.col, pos.row, pos.col);
+  const ae = document.activeElement;
+  if(ae && ae !== document.body && !td.contains(ae)){ clearCellSelection(); return; }
+  const old = grid.el, cur = grid.cur, mode = grid.mode, dirty = grid.dirty, startVal = grid.startVal;
+  const typed = old && dirty ? old.value : null;
+  let caret = null; try{ caret = old && [old.selectionStart, old.selectionEnd]; }catch(e){}
+  grid.td = td;
+  if(grid.busy || !old){ gridPaint(); return; }
+  gridSet(td, true);
+  grid.cur = cur; grid.mode = mode;
+  const el = grid.el;
+  if(el && typed !== null){
+    if(el.value !== typed){ el.value = typed; grid.orphan = el; }
+    grid.dirty = true; grid.startVal = startVal;
+  }
+  if(el && mode !== 'ready' && caret && caret[0] != null) try{ el.setSelectionRange(caret[0], caret[1]); }catch(e){}
+  gridPaint();
+}
+// ---- 값 넣기 ----
+// 이 입력칸에 넣을 수 있는 값으로 바꾼다. 넣으면 안 되는 값이면 null(숫자 칸에 글자를 넣어 0이 되는 일 등을 막는다).
+function gridCoerce(el, v){
+  const s = String(v==null?'':v).replace(/\r/g,'').trim();
+  if(el.tagName === 'SELECT'){
+    const o = [...el.options].find(x => !x.disabled && x.value === s) || (s ? [...el.options].find(x => !x.disabled && x.text.trim() === s) : null);
+    return o ? o.value : null;
+  }
+  if(!s) return '';
+  if(el.type === 'date'){
+    const m = s.match(/^(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})/) || s.match(/^(\d{4})(\d{2})(\d{2})$/);
+    return m ? `${m[1]}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}` : null;
+  }
+  const numeric = el.type === 'number' || el.inputMode === 'numeric' || el.inputMode === 'decimal' || el.dataset.numeric === 'true' || /\b(corpcard-money|om-money|vehicle-num|num)\b/.test(el.className);
+  if(numeric){
+    const n = s.replace(/[,\s원₩]/g,'');
+    if(!/^-?\d+(\.\d+)?$/.test(n)) return null;
+    return el.type === 'number' ? n : Number(n).toLocaleString('ko-KR', { maximumFractionDigits: 10 });
+  }
+  return el.tagName === 'TEXTAREA' ? s : s.replace(/\n+/g,' ');
+}
+// 여러 칸에 값을 넣는다. list: [{ pos, v, expect? }] — expect가 있으면 지금 값이 그것일 때만(되돌리기).
+async function gridApply(list, opts){
+  opts = opts || {};
+  if(grid.busy || !list.length) return [];
+  const sig = opts.sig || grid.sig, done = [];
+  let skipped = 0;
+  const writable = td => { const f = td ? gridFields(td) : []; return f.length === 1 && !f[0].disabled && !f[0].readOnly ? f[0] : null; };
+  if(list.length >= 20){
+    const n = list.filter(x => writable(gridFind(x.pos, sig))).length;
+    if(n >= 20 && !confirm(`${n}칸의 값을 한 번에 바꿀까요?\n(Ctrl+Z로 되돌릴 수 있습니다)`)) return [];
+  }
+  if(grid.el && document.activeElement === grid.el) grid.el.blur();
+  grid.busy = true;
+  try{
+    for(let i=0; i<list.length; i++){
+      const { pos, v, expect } = list[i];
+      const el = writable(gridFind(pos, sig));
+      const val = el ? gridCoerce(el, v) : null;
+      if(!el || val === null){ skipped++; continue; }
+      const before = el.value;
+      if(expect !== undefined && gridNorm(before) !== gridNorm(expect)){ skipped++; continue; }
+      if(gridNorm(before) === gridNorm(val)) continue;
+      el.value = val;
+      if(val && !el.value){ el.value = before; skipped++; continue; }
+      const after = el.value;
+      el.dispatchEvent(new Event('input', { bubbles:true }));
+      el.dispatchEvent(new Event('change', { bubbles:true }));
+      if(el.isConnected) el.dispatchEvent(new Event('blur'));
+      done.push({ pos, sig, before, after });
+      if(i % 5 === 4) await new Promise(r => setTimeout(r, 0));
+    }
+  } finally { grid.busy = false; }
+  if(!opts.noRecord && done.length){ grid.undo.push(done); if(grid.undo.length > 100) grid.undo.shift(); grid.redo = []; }
+  if(opts.note || skipped) showLedgerToast([opts.note, skipped ? `${skipped}칸은 넣지 못했습니다(고칠 수 없는 칸이거나 형식이 다름).` : ''].filter(Boolean).join('\n'));
+  const keep = grid.cur, td = grid.pos && gridFind(grid.pos);
+  if(td){ gridSet(td, true); grid.cur = keep || grid.pos; gridPaint(); }
+  return done;
+}
+async function gridUndo(redo){
+  const from = redo ? grid.redo : grid.undo, to = redo ? grid.undo : grid.redo;
+  const g = from[from.length-1];
+  if(!g) return;
+  if(!g.some(x => gridFind(x.pos, x.sig))){ showLedgerToast(`${redo ? '다시 실행' : '되돌리기'}할 칸이 지금 화면에 없습니다.\n그 표(탭·달)를 연 뒤 다시 눌러 주세요.`); return; }
+  const list = g.map(x => ({ pos:x.pos, v: redo ? x.after : x.before, expect: redo ? x.before : x.after }));
+  if(!redo) list.reverse();
+  const done = await gridApply(list, { noRecord:true, sig:g[0].sig });
+  if(grid.busy) return;
+  from.pop();
+  if(done.length){
+    const back = done.map(d => redo ? d : ({ ...d, before:d.after, after:d.before }));
+    to.push(redo ? back : back.reverse());
+    const td = gridFind(done[0].pos, done[0].sig);
+    if(td) gridSet(td, true);
+  }
+}
+function gridCells(){   // 선택 범위의 칸 위치(행 × 열)
+  const g = gridRange();
+  if(!g) return [];
+  const out = [];
+  for(let r=g.r1; r<=g.r2; r++){ const line = []; for(let c=g.c1; c<=g.c2; c++){ const td = g.rows[r].cells[c]; if(td) line.push(td); } out.push(line); }
+  return out;
+}
+const gridClearCells = () => gridApply(gridCells().flat().filter(td => gridFields(td).length).map(td => ({ pos:gridPosOf(td), v:'' })));
+function gridFill(right){   // Ctrl+D 아래로 / Ctrl+R 오른쪽으로 채우기 (한 칸이면 바로 위·왼쪽 칸 값)
+  let g = gridRange();
+  if(!g) return;
+  if(right ? g.c1 === g.c2 : g.r1 === g.r2){ if(right){ if(!g.c1) return; g.c1--; } else { if(!g.r1) return; g.r1--; } }
+  const list = [];
+  for(let r=g.r1; r<=g.r2; r++) for(let c=g.c1; c<=g.c2; c++){
+    if(right ? c === g.c1 : r === g.r1) continue;
+    const src = right ? g.rows[r].cells[g.c1] : g.rows[g.r1].cells[c], dst = g.rows[r].cells[c];
+    if(src && dst && gridFields(dst).length) list.push({ pos:gridPosOf(dst), v:cellSelectionValueOf(src) });
+  }
+  gridApply(list);
+}
+function gridToTsv(){
+  const q = v => /[\t\n"]/.test(v) ? '"' + v.replace(/"/g,'""') + '"' : v;
+  return gridCells().map(line => line.map(td => q(cellSelectionValueOf(td))).join('\t')).join('\r\n');
+}
+function gridParseTsv(text){
+  const s = String(text).replace(/\r\n?/g,'\n').replace(/\n$/,''), rows = [[]];
+  let cell = '', quoted = false;
+  for(let i=0; i<s.length; i++){
+    const ch = s[i];
+    if(quoted){ if(ch === '"'){ if(s[i+1] === '"'){ cell += '"'; i++; } else quoted = false; } else cell += ch; }
+    else if(ch === '"' && cell === '') quoted = true;
+    else if(ch === '\t'){ rows[rows.length-1].push(cell); cell = ''; }
+    else if(ch === '\n'){ rows[rows.length-1].push(cell); cell = ''; rows.push([]); }
+    else cell += ch;
+  }
+  rows[rows.length-1].push(cell);
+  return rows;
+}
+// 지금 키보드·클립보드 동작이 이 표의 활성 칸에 대한 것인지(다른 입력칸·팝업에서 치는 것은 건드리지 않는다)
+function gridHasKeys(){
+  if(!grid.td) return false;
+  if(!grid.td.isConnected) gridRestore();
+  if(!grid.td || !grid.td.isConnected) return false;
+  const ae = document.activeElement;
+  return !ae || ae === document.body || ae === grid.el || (grid.td.contains(ae) && ae.type === 'checkbox');
+}
+document.addEventListener('copy', e => {
+  if(!gridHasKeys() || grid.mode !== 'ready') return;
+  if(!gridIsMulti() && grid.el && grid.el.tagName !== 'SELECT' && grid.el.type !== 'date') return;
+  e.clipboardData.setData('text/plain', gridToTsv()); e.preventDefault();
 });
-document.addEventListener('mouseup', ()=>{ cellSelectionDragging = false; });
-document.addEventListener('keydown', (e)=>{ if(e.key === 'Escape') clearCellSelection(); });
+document.addEventListener('cut', e => {
+  if(!gridHasKeys() || grid.mode !== 'ready' || !gridIsMulti()) return;
+  e.clipboardData.setData('text/plain', gridToTsv()); e.preventDefault();
+  gridClearCells();
+});
+document.addEventListener('paste', e => {
+  if(!gridHasKeys() || grid.mode !== 'ready') return;
+  const text = e.clipboardData.getData('text/plain');
+  if(!text) return;
+  const data = gridParseTsv(text), one = data.length === 1 && data[0].length === 1;
+  if(one && !gridIsMulti() && grid.el && grid.el.tagName !== 'SELECT' && grid.el.type !== 'date') return;   // 한 칸 글자는 원래 붙여넣기 그대로
+  e.preventDefault();
+  const g = gridRange();
+  if(!g) return;
+  const list = []; let lost = 0;
+  const h = one ? g.r2-g.r1+1 : data.length;
+  for(let i=0; i<h; i++){
+    const src = one ? Array(g.c2-g.c1+1).fill(data[0][0]) : data[i];
+    src.forEach((v, j) => {
+      const tr = g.rows[g.r1+i], td = tr && tr.cells[g.c1+j];
+      if(td) list.push({ pos:gridPosOf(td), v }); else lost++;
+    });
+  }
+  gridApply(list, { note: lost ? `표 밖으로 넘친 ${lost}칸은 붙이지 않았습니다. 행을 먼저 추가해 주세요.` : '' });
+});
+document.addEventListener('mousedown', e => {
+  const t = e.target;
+  const td = t.closest && t.closest('#main table tbody td');
+  if(e.button !== 0) { if(!td || !td.classList.contains('cell-selected')) clearCellSelection(); return; }
+  if(!td || !window.matchMedia('(pointer:fine)').matches || !gridTableOk(td.closest('table'))){ clearCellSelection(); return; }
+  const raw = t.closest('input, select, textarea'), field = gridIsField(raw) ? raw : null;
+  // 버튼·체크박스·끌어서 순서 바꾸는 칸은 원래 동작에 맡긴다.
+  if(!field && t.closest('input, button, a, label, .col-resize-handle, [draggable="true"]')){ clearCellSelection(); return; }
+  const pos = gridPosOf(td);
+  if(!pos || (field && field.disabled)){ clearCellSelection(); return; }
+  if(e.shiftKey && grid.td && grid.td.isConnected && grid.td.closest('table') === td.closest('table') && grid.td !== td){
+    e.preventDefault(); gridExtend(pos); return;
+  }
+  if(field && field === document.activeElement && grid.el === field){
+    if(gridIsMulti()){ grid.cur = grid.pos; gridPaint(); grid.pendingSelect = true; }   // 범위를 잡아 둔 상태였으면 한 칸 선택으로
+    else grid.mode = 'edit';   // 한 번 더 누름 → 글자 고치기
+    grid.drag = !grid.dirty && field.tagName !== 'SELECT';   // 그대로 옆 칸까지 끌면 범위 선택
+    return;
+  }
+  if(!field){
+    e.preventDefault();
+    if(document.activeElement && document.activeElement !== document.body) document.activeElement.blur();   // 치던 칸 저장
+    const now = td.isConnected ? td : gridFind(pos, grid.sig);
+    if(!now || !gridSet(now, false)) return;
+    if(grid.el) gridSet(now, true);
+  } else {
+    gridSet(td, false, field);
+    grid.pendingSelect = true;
+    if(field.tagName === 'SELECT') grid.mode = 'edit';   // 펼친 목록에서는 방향키가 원래대로
+  }
+  grid.drag = !(field && field.tagName === 'SELECT');
+});
+document.addEventListener('mouseover', e => {
+  if(!grid.drag || !grid.td) return;
+  if(!(e.buttons & 1)){ grid.drag = false; document.body.classList.remove('grid-dragging'); return; }
+  const td = e.target.closest && e.target.closest('#main table tbody td');
+  if(!td || !grid.td.isConnected || td.closest('table') !== grid.td.closest('table')) return;
+  const pos = gridPosOf(td);
+  if(!pos || (td === grid.td && !gridIsMulti())) return;
+  document.body.classList.add('grid-dragging');
+  grid.mode = 'ready'; grid.pendingSelect = !!grid.el;
+  grid.cur = pos;
+  gridPaint();
+});
+// 잡힌 글자를 끌면 브라우저가 '글자 옮기기'를 시작해 범위 선택이 안 되므로 막는다.
+document.addEventListener('dragstart', e => { if(grid.el && (e.target === grid.el || document.activeElement === grid.el) && !(e.target.closest && e.target.closest('[draggable="true"]'))) e.preventDefault(); });
+document.addEventListener('mouseup', () => {
+  document.body.classList.remove('grid-dragging');
+  grid.drag = false;
+  const el = grid.el;
+  if(grid.pendingSelect && el && document.activeElement === el && el.tagName !== 'SELECT'){
+    let part = false;
+    try{ part = !gridIsMulti() && el.selectionStart !== null && el.selectionStart !== el.selectionEnd && el.selectionEnd - el.selectionStart < el.value.length; }catch(e){}
+    if(part) grid.mode = 'edit'; else gridSelectText(el);   // 글자 일부를 끌어 잡았으면 그대로 둔다
+  }
+  grid.pendingSelect = false;
+});
+document.addEventListener('dblclick', e => { if(grid.el && e.target === grid.el) grid.mode = 'edit'; });
+document.addEventListener('focusin', e => {
+  if(grid.busy || e.target === grid.el || !gridIsField(e.target)) return;
+  const td = e.target.closest('#main table tbody td');
+  if(td && window.matchMedia('(pointer:fine)').matches) gridSet(td, false, e.target);
+  else if(grid.td) clearCellSelection();
+});
+document.addEventListener('focusout', e => {
+  // 다시 그려진 칸에 되살린 글자는 브라우저가 change를 안 보내므로 대신 보낸다.
+  if(grid.orphan !== e.target) return;
+  grid.orphan = null;
+  if(e.target.isConnected){ e.target.dispatchEvent(new Event('input', { bubbles:true })); e.target.dispatchEvent(new Event('change', { bubbles:true })); }
+});
+document.addEventListener('input', e => {
+  if(e.target !== grid.el || grid.busy || !e.isTrusted) return;
+  grid.dirty = true;
+  if(grid.mode === 'ready') grid.mode = 'typed';
+});
+document.addEventListener('change', e => {
+  if(e.target !== grid.el || grid.busy) return;
+  if(e.isTrusted && grid.orphan === e.target) grid.orphan = null;
+  if(grid.pos && grid.pos.rk && gridNorm(grid.startVal) !== gridNorm(e.target.value)){
+    grid.undo.push([{ pos:grid.pos, sig:grid.sig, before:grid.startVal, after:e.target.value }]);
+    if(grid.undo.length > 100) grid.undo.shift();
+    grid.redo = [];
+  }
+  grid.startVal = e.target.value; grid.dirty = false;
+  if(e.target.tagName === 'SELECT') grid.mode = 'ready';
+}, true);
+document.addEventListener('keydown', e => {
+  if(e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+  if(!gridHasKeys()) return;
+  const k = e.key, ctrl = e.ctrlKey || e.metaKey, el = grid.el && document.activeElement === grid.el ? grid.el : null;
+  if(grid.busy){ e.preventDefault(); return; }
+  const stop = () => e.preventDefault();
+  const move = (dr, dc, jump) => { stop(); const p = gridTarget(grid.pos, dr, dc, jump); if(p) gridGo(p); };
+  if(k === 'Escape'){
+    if(el && grid.dirty){ stop(); el.value = grid.startVal; el.dispatchEvent(new Event('input', { bubbles:true })); grid.dirty = false; grid.orphan = null; grid.mode = 'ready'; gridSelectText(el); }
+    else if(gridIsMulti() || grid.mode === 'edit'){ grid.cur = grid.pos; grid.mode = 'ready'; if(el) gridSelectText(el); gridPaint(); }
+    else { if(el) el.blur(); clearCellSelection(); }
+    return;
+  }
+  const editing = !!el && grid.mode === 'edit';
+  if(k === 'Enter'){
+    if(e.altKey && el && el.tagName === 'TEXTAREA'){ stop(); document.execCommand('insertText', false, '\n'); grid.mode = 'edit'; return; }
+    if(ctrl || (editing && el.tagName === 'TEXTAREA')) return;
+    move(e.shiftKey ? -1 : 1, 0); return;
+  }
+  if(k === 'Tab' && !ctrl && !e.altKey){
+    const p = gridTarget(grid.pos, 0, e.shiftKey ? -1 : 1);
+    if(p && p.col !== grid.pos.col){ stop(); gridGo(p); }
+    return;
+  }
+  if(k === 'F2' && el){
+    stop(); grid.mode = 'edit';
+    if(el.tagName === 'SELECT' || el.type === 'date'){ try{ el.showPicker(); }catch(err){} }
+    else try{ el.setSelectionRange(el.value.length, el.value.length); }catch(err){}
+    return;
+  }
+  if(editing || e.altKey) return;
+  const dir = { ArrowUp:[-1,0], ArrowDown:[1,0], ArrowLeft:[0,-1], ArrowRight:[0,1] }[k];
+  const typed = !!el && grid.mode === 'typed';
+  if(dir){
+    if(e.shiftKey){ if(typed) return; stop(); gridExtend(gridTarget(grid.cur || grid.pos, dir[0], dir[1], ctrl)); }
+    else move(dir[0], dir[1], ctrl);
+    return;
+  }
+  if(k === 'PageDown' || k === 'PageUp'){ move(k === 'PageDown' ? 10 : -10, 0); return; }
+  if(typed) return;   // 글자를 치는 중 — 나머지 키는 원래대로
+  if(k === 'Home' || k === 'End'){ move(ctrl ? (k === 'Home' ? -1e6 : 1e6) : 0, k === 'Home' ? -1e6 : 1e6); return; }
+  if(k === 'Delete' || (k === 'Backspace' && gridIsMulti())){ stop(); gridClearCells(); return; }
+  if(k === ' ' && !el){
+    const cb = grid.td.querySelectorAll('input[type="checkbox"]');
+    stop(); if(cb.length === 1 && !cb[0].disabled) cb[0].click(); return;
+  }
+  if(!ctrl) return;
+  if(e.code === 'KeyZ' && (e.shiftKey ? grid.redo : grid.undo).length){ stop(); gridUndo(e.shiftKey); }
+  else if(e.code === 'KeyY' && grid.redo.length){ stop(); gridUndo(true); }
+  else if(e.code === 'KeyD' && !e.shiftKey){ stop(); gridFill(false); }
+  else if(e.code === 'KeyR' && !e.shiftKey && gridIsMulti()){ stop(); gridFill(true); }
+  else if(e.code === 'KeyA'){
+    stop();
+    const rows = gridRows(grid.td.closest('table')), last = rows[rows.length-1];
+    const p0 = gridPosOf(rows[0].cells[0]);
+    grid.pos = p0; grid.td = rows[0].cells[0]; grid.el = null;
+    if(el) el.blur();
+    grid.cur = gridPosOf(last.cells[last.cells.length-1]); gridPaint();
+  }
+});
+{
+  const gridRoot = document.getElementById('main');
+  if(gridRoot) new MutationObserver(gridRestore).observe(gridRoot, { childList:true, subtree:true });
+}
 // 표 안의 textarea는 내용이 길어져도 안에서 스크롤되지 않고, 셀 자체(행 높이)가
 // 늘어나도록 내용에 맞춰 높이를 자동으로 키운다.
 function autoResizeTextarea(el){
