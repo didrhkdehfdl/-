@@ -16808,10 +16808,19 @@ function groupCorpCardRowsForDoc(rows){
   const groups = new Map();
   // 화면에서 고른 순서가 아니라 날짜(같은 날은 승인시각) 순으로 먼저 줄을 세운다.
   // 안 그러면 여러 날짜를 한꺼번에 고를 때 전표가 날짜 순서 없이 섞여 나온다.
+  // 시각이 없으면 카드사 승인번호(뒤에 승인될수록 큼)로, 그것도 없으면 고른 순서 그대로.
+  const ord = new Map(rows.map((r,i)=>[r,i]));
+  const noOf = r => { const n = Number(String(r.__apprNo||'').replace(/\D/g,'')); return n > 0 ? n : 0; };
   rows = rows.slice().sort((x,y)=>{
     const dx = x.date || '9999-99-99', dy = y.date || '9999-99-99';
     if(dx !== dy) return dx.localeCompare(dy);
-    return String(x.apprTime||'~').localeCompare(String(y.apprTime||'~'));
+    const tx = String(x.apprTime||''), ty = String(y.apprTime||'');
+    if(tx && ty && tx !== ty) return tx.localeCompare(ty);
+    if(tx && !ty) return -1;
+    if(!tx && ty) return 1;
+    const nx = noOf(x), ny = noOf(y);
+    if(nx && ny && nx !== ny) return nx - ny;
+    return ord.get(x) - ord.get(y);
   });
   // 같은 날짜에 쓴 건은 부서·성명이 달라도 한 장(전표 하나)에 모아 적는다 —
   // 원본 서식이 "하루치"를 한 장에 담는 형식이라, 날짜만 같으면 같은 전표다.
@@ -16931,6 +16940,27 @@ async function ensurePrintReasonsLoaded(force){
   return corpCardPrintReasons;
 }
 function buildCorpCardUsageDocHtml(rows, card){
+  // 승인시각이 아직 안 채워진 행도 시간순으로 나오게, 날짜·금액이 같은 승인내역에서 시각(과 승인번호)을 받아 쓴다(원래 행은 그대로).
+  rows = rows.map(r=>({ ...r }));
+  if(card){
+    try{
+      stampApprovalTimesOnRows(card.id, rows);
+      const byKey = new Map();
+      approvalEntriesForCard(card.id).slice().sort((a,b)=>approvalOrderKey(a).localeCompare(approvalOrderKey(b))).forEach(a=>{
+        const k = `${a.isoDate}|${Math.abs(Number(a.amount!=null?a.amount:a.rawAmount)||0)}`;
+        if(!byKey.has(k)) byKey.set(k, []);
+        byKey.get(k).push(a);
+      });
+      rows.forEach(r=>{
+        const list = byKey.get(`${r.date}|${Math.abs(Number(r.amount)||0)}`);
+        if(!list || !list.length) return;
+        const i = r.apprTime ? Math.max(0, list.findIndex(a=>a.apprTime === r.apprTime)) : 0;
+        const a = list.splice(i, 1)[0];
+        r.__apprNo = a.approvalNo || '';
+        if(!r.apprTime && a.apprTime) r.apprTime = a.apprTime;
+      });
+    }catch(e){ console.warn('사용내역서 시간순 정렬용 승인내역 읽기 실패', e); }
+  }
   return groupCorpCardRowsForDoc(rows).map(items=>buildCorpCardUsageDocPage(items, card)).join('');
 }
 function openCorpCardUsageDocPrint(rows, card){
