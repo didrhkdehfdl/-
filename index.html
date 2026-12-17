@@ -4553,6 +4553,7 @@ function renderSalesLedgerPanel(c){
 // 만든 영업비 정산 파일을 기안서 폴더(문서번호의 해)에 저장한다. 반환: { saved, text }.
 // 저장하지 못하면 이유를 돌려주고, 부른 쪽에서 예전처럼 다운로드한다.
 const SALES_DRAFT_HELPER_MIN = 77;
+const SALES_DRAFT_PRINT_MIN = 84;   // 기안서 폴더에 저장한 뒤 바로 인쇄(/draftprint)
 async function saveSalesDraftToFolder(c, fileName, blob){
   const docNo = String(c.docNo||'').trim();
   const m = docNo.match(/^[A-Za-z]+-(\d{4})-\d+$/);
@@ -4577,7 +4578,16 @@ async function saveSalesDraftToFolder(c, fileName, blob){
     const path = dir + '\\' + fileName;
     const res = await excelHelperJson(await excelHelperFetch(route, { headers:{ 'Content-Type':'application/octet-stream', 'X-File-Path': encodeURIComponent(path) }, body: await blob.arrayBuffer() }, 2*60*1000));
     if(!res.saved) return { saved:false, text:'기안서 폴더에 같은 파일이 있어 넣지 않았습니다.' };
-    return { saved:true, text:`기안서 폴더에 저장했습니다.\n${path}` };
+    // 저장한 기안 엑셀을 바로 기본 프린터로 인쇄한다(기안지·지출결의서·영업비 시트).
+    let printText = '';
+    if(excelHelperVersion < SALES_DRAFT_PRINT_MIN) printText = `\n⚠ 엑셀 도우미가 예전 버전(v${excelHelperVersion})이라 인쇄는 못 했습니다. 잠시 뒤 도우미가 새 버전으로 바뀌면 다음부터 자동으로 인쇄됩니다.`;
+    else {
+      try{
+        const pr = await excelHelperCall('/draftprint', { path }, 3*60*1000);
+        printText = `\n🖨 ${pr.printer || '기본 프린터'}로 인쇄를 보냈습니다(${(pr.sheets||[]).join(' · ')}).`;
+      }catch(e){ printText = '\n⚠ 인쇄하지 못했습니다: ' + (e.message||e) + '\n파일을 열어 직접 인쇄해 주세요.'; }
+    }
+    return { saved:true, text:`기안서 폴더에 저장했습니다.\n${path}${printText}` };
   }catch(e){ return { saved:false, text:'기안서 폴더에 넣지 못했습니다: ' + (e.message||e) }; }
 }
 // ---- 영업비 정산 고객의 계약서 출력 ----
@@ -16546,7 +16556,7 @@ const EXCEL_HELPER_ROUTE_LABELS = {
   '/cardmaster/carmap':'통합본 차량매핑', '/cardmaster/alignlayout':'통합본 양식 맞추기', '/omlist/write':'O&M 리스트 엑셀 반영',
   '/sagup/write':'사급 실적리스트 엑셀 반영', '/docno/reserve':'문서번호 대장(한글)에서 번호 받기', '/lunchdup/save':'점심체크 중복 결과를 이 PC에 남기기', '/profitledger/write':'사급 건별 정산 엑셀 반영', '/corpcard/write':'법인카드 PC 파일 저장',
   '/corpcard/reportpdf':'사용내역서 PDF 만들기', '/readvalues':'엑셀 파일 읽기', '/read':'엑셀 파일 읽기', '/write':'엑셀 파일 저장',
-  '/prestige/write':'품위유지비 엑셀 반영', '/pick':'파일 선택 창', '/contractopen':'계약서 열기', '/draftsave':'기안서 폴더에 저장', '/draftoverwrite':'기안서 폴더에 저장', '/latestfile':'최신 파일 찾기',
+  '/prestige/write':'품위유지비 엑셀 반영', '/pick':'파일 선택 창', '/contractopen':'계약서 열기', '/draftsave':'기안서 폴더에 저장', '/draftprint':'기안 인쇄', '/draftoverwrite':'기안서 폴더에 저장', '/latestfile':'최신 파일 찾기',
 };
 (function(){
   let el = null, busy = false, expanded = false, lastPing = 0;
@@ -26031,7 +26041,7 @@ async function routeSignedInUser(user){
 $ErrorActionPreference = 'Stop'
 $Port = 39217
 $AllowedOrigin = '__ALLOWED_ORIGIN__'
-$Version = '83'
+$Version = '84'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -26278,6 +26288,29 @@ function Backup-File([string]$path, [string]$sub = '업무효율화앱'){
 # 바꾼 다음 다시 연다.
 # 사급 계약서 PDF를 이 PC의 PDF 프로그램으로 연다(문서보안 파일이라 브라우저로는 못 봄). print 면 그 계약서 창이
 # 맨 앞에 온 것을 확인한 뒤에만 Ctrl+P 로 인쇄 창을 띄운다 — 다른 창이 앞이면 아무 키도 보내지 않는다.
+# 앱이 기안서 폴더에 저장한 영업비 정산 기안 엑셀을 바로 인쇄한다(보이는 시트 전부 — 기안지·지출결의서·영업비, 각 시트의
+# 인쇄 영역·쪽 설정 그대로). 원본을 잡지 않게 임시 복사본을 안 보이는 엑셀에서 열고, 지금 PC의 기본 프린터로 보낸다.
+function Handle-DraftPrint($body){
+  $p = [string]$body.path
+  if($p -notmatch '\\\d{4}\\기안서\\[^\\/]+\.xlsx$' -or $p -match '\.\.'){ throw "기안서 폴더의 엑셀 파일만 인쇄할 수 있습니다: $p" }
+  if(-not (Test-Path -LiteralPath $p)){ throw "인쇄할 파일을 찾을 수 없습니다: $p" }
+  $printer = ''
+  try { $printer = [string](Get-CimInstance Win32_Printer -Filter 'Default=TRUE' -ErrorAction Stop | Select-Object -First 1).Name } catch {}
+  $tmp = Copy-ForRead $p
+  $xl = Get-HiddenExcel; $wb = $null
+  try {
+    $wb = Open-Workbook $xl $tmp $true
+    $names = @(); foreach($s in $wb.Worksheets){ if($s.Visible -eq -1){ $names += $s.Name } }
+    if(-not $names.Count){ throw '인쇄할 시트가 없습니다.' }
+    Log "기안 인쇄: $([IO.Path]::GetFileName($p)) → $printer ($($names -join ', '))"
+    if($printer){ try { Invoke-Retry { $wb.PrintOut([Type]::Missing, [Type]::Missing, 1, $false, $printer) } | Out-Null } catch { Log "프린터 지정 인쇄 실패, 엑셀 기본으로 다시: $($_.Exception.Message)"; Invoke-Retry { $wb.PrintOut() } | Out-Null } }
+    else { Invoke-Retry { $wb.PrintOut() } | Out-Null }
+    return @{ ok=$true; printed=$true; printer=$printer; sheets=$names }
+  } finally {
+    Release-Workbook $xl $wb $true
+    try { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue } catch {}
+  }
+}
 function Handle-ContractOpen($body){
   $p = [string]$body.path
   if($p -notmatch '\\사급\\3\. 계약서\\.+\.pdf$' -or $p -match '\.\.'){ throw "사급 계약서 폴더의 PDF만 열 수 있습니다: $p" }
@@ -28771,6 +28804,7 @@ function Handle-Context($ctx){
       '/omlist/write'     { Handle-OMListWrite $body }
       '/docno/reserve'    { Handle-DocNoReserve $body }
       '/contractopen'     { Handle-ContractOpen $body }
+      '/draftprint'       { Handle-DraftPrint $body }
       '/lunchdup/save'    {
         # 법인카드 탭의 "점심체크와 겹치는 식대" 결과를 이 PC에 남긴다 — 점심식대 기안서 예약작업이 특이건 칸을 채울 때 읽음.
         # 받은 글을 정해진 폴더의 이중사용_YYYY-MM.json 에만 쓴다(다른 경로는 받지 않음).
