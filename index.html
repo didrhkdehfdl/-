@@ -25583,7 +25583,12 @@ async function handleAuthSubmit(){
       });
       // onAuthStateChanged below will pick up the new signed-in user and route accordingly.
     } else {
-      await fbAuth.signInWithEmailAndPassword(email, password);
+      const prevUid = authHandledUid;
+      const cred = await fbAuth.signInWithEmailAndPassword(email, password);
+      // 이 기기에 저장된 로그인과 같은 계정으로 다시 로그인하면 Firebase가
+      // onAuthStateChanged를 다시 부르지 않는다. 처음 상태 확인이 실패해
+      // 로그인 화면으로 돌아온 경우 그대로 멈추므로, 여기서 직접 이어간다.
+      if(cred && cred.user && cred.user.uid === prevUid) await routeSignedInUser(cred.user);
     }
   }catch(e){
     errEl.textContent = authFriendlyError(e);
@@ -25854,7 +25859,13 @@ window.addEventListener('beforeunload', (e)=>{
   e.preventDefault();
   e.returnValue = '';
 });
+// onAuthStateChanged로 마지막에 처리한 계정 uid (같은 계정 재로그인 판별용).
+let authHandledUid = null;
 fbAuth.onAuthStateChanged(async (user) => {
+  authHandledUid = user ? user.uid : null;
+  await routeSignedInUser(user);
+});
+async function routeSignedInUser(user){
   if(!user){
     isAdminUser = false;
     setCanExportExcel(false);
@@ -25904,10 +25915,10 @@ fbAuth.onAuthStateChanged(async (user) => {
     }
   }catch(e){
     console.error(e);
-    document.getElementById('authErrorMsg').textContent = '상태를 확인하지 못했습니다. 새로고침해주세요.';
+    document.getElementById('authErrorMsg').textContent = '상태를 확인하지 못했습니다. 다시 로그인하거나 새로고침해주세요.';
     showAuthView('forms');
   }
-});
+}
 </script>
 
 <!-- 엑셀 도우미(PowerShell) 원본 — 카드관리 탭 "엑셀 도우미 내려받기"가 이 내용으로 excel-helper.cmd를 만든다. -->
