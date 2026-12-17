@@ -8693,7 +8693,10 @@ async function renderPwResetRequests(){
       fbDb.collection('users').get(),
     ]);
     if(!document.getElementById('pwResetBox')) return;
-    if(snap.empty){ box.innerHTML = ''; return; }
+    if(snap.empty){
+      box.innerHTML = `<div style="padding:10px 12px; border:1px solid var(--line); border-radius:8px; font-size:12.5px; color:var(--muted);">🔑 <b style="color:var(--text);">비밀번호 재설정 요청</b> — 대기 중인 요청이 없습니다.<div style="font-size:11.5px; margin-top:3px;">사용자가 로그인 화면에서 이메일을 적고 "비밀번호 재설정 요청"을 누르면 여기에 뜹니다. 승인하면 그때 재설정 메일이 갑니다.</div></div>`;
+      return;
+    }
     const byEmail = new Map(users.docs.map(d=>[String(d.data().email||'').toLowerCase(), d.data()]));
     const when = t => { try{ const d = t && t.toDate ? t.toDate() : null; return d ? d.toLocaleString('ko-KR',{ month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit' }) : ''; }catch(e){ return ''; } };
     box.innerHTML = `<div style="padding:10px 12px; border:1px solid var(--gold); border-radius:8px; background:rgba(224,163,57,.08);">
