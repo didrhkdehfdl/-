@@ -72,21 +72,6 @@ exports.onNewUserSignup = onDocumentCreated("users/{userId}", async (event) => {
   );
 });
 
-// ---------- 비밀번호 재설정 요청 ----------
-// 로그인 화면의 "비밀번호 재설정 요청"이 password_reset_requests/{이메일}에 status:"pending"으로 남는다.
-// 새로 대기 상태가 된 때만(같은 요청을 여러 번 눌러도 한 번) 관리자에게 알린다.
-exports.onPasswordResetRequest = onDocumentWritten("password_reset_requests/{rid}", async (event) => {
-  const after = event.data?.after?.data();
-  const before = event.data?.before?.data();
-  if (!after || after.status !== "pending") return;
-  if (before && before.status === "pending") return;
-  await sendToAdminTokens(
-    "비밀번호 재설정 요청",
-    `${after.email || event.params.rid}님이 비밀번호 재설정을 요청했습니다. 승인관리 탭에서 승인하면 재설정 메일이 갑니다.`,
-    { type: "pwreset", tab: "adminApproval" }
-  );
-});
-
 // ---------- 새 문의 접수 ----------
 // 문의 목록은 앱 내부에서 "app_data/inquiry-list" 문서 하나의 JSON 배열로
 // 통째로 저장/갱신된다(항목마다 별도 문서가 아님) — 그래서 onCreate가 아니라
