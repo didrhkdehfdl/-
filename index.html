@@ -791,7 +791,7 @@ body:not(.can-export) #profitListExportBtn, body:not(.can-export) #inquiryExport
       </div>
       <div id="authErrorMsg" style="color:var(--neg); font-size:12.5px; margin-top:10px; min-height:1em;"></div>
       <button id="authSubmitBtn" style="width:100%; margin-top:6px; padding:12px; border-radius:7px; border:none; background:var(--gold); color:#fff; font-size:14.5px; font-weight:600; cursor:pointer;">로그인</button>
-      <div id="authResetRow" style="text-align:center; margin-top:12px; font-size:12.5px; color:var(--muted);">비밀번호를 잊으셨나요? <button id="authResetBtn" type="button" style="background:none; border:none; padding:0; color:var(--gold); font-size:12.5px; text-decoration:underline; cursor:pointer;">비밀번호 재설정 메일 보내기</button></div>
+      <div id="authResetRow" style="text-align:center; margin-top:12px; font-size:12.5px; color:var(--muted);">비밀번호를 잊으셨나요? <button id="authResetBtn" type="button" style="background:none; border:none; padding:0; color:var(--gold); font-size:12.5px; text-decoration:underline; cursor:pointer;">비밀번호 재설정 요청</button></div>
     </div>
 
     <div id="authPendingView" style="display:none; text-align:center;">
@@ -8609,8 +8609,10 @@ async function renderAdminApprovalMain(){
       가입 신청한 사용자 목록입니다. "승인하기"를 누르면 그 사람이 로그인했을 때 바로 앱을 사용할 수 있고,
       "거절하기"를 누르면 가입이 거절됩니다.
     </p>
+    <div id="pwResetBox" style="max-width:640px; margin-bottom:16px;"></div>
     <div id="adminApprovalList" style="display:flex; flex-direction:column; gap:8px; max-width:640px;">불러오는 중…</div>
   `;
+  renderPwResetRequests();
   document.getElementById('globalHideSaveBtn').addEventListener('click', async ()=>{
     globalHiddenTabs = [...document.querySelectorAll('.global-hide-tab')].filter(cb=>cb.checked).map(cb=>cb.dataset.tab);
     try{ await saveFileToStorage(GLOBAL_HIDDEN_TABS_KEY, JSON.stringify(globalHiddenTabs)); }catch(e){ alert('저장하지 못했습니다: ' + (e.message||e)); return; }
@@ -8665,6 +8667,71 @@ const ALL_TABS = [
   { key:'history', label:'변동내역' },
 ];
 
+// 관리자에게: 대기 중인 비밀번호 재설정 요청이 있으면 승인관리 탭 옆에 건수를 띄우고 처음 한 번 알린다(5분마다 다시 확인).
+let pwResetBadgeTimer = null, pwResetLastToast = -1;
+async function checkPwResetBadge(){
+  if(!isAdminUser) return;
+  let n = 0;
+  try{ n = (await fbDb.collection('password_reset_requests').where('status','==','pending').get()).size; }catch(e){ console.warn('재설정 요청 확인 실패', e); return; }
+  const btn = document.getElementById('adminApprovalTabBtn');
+  if(btn){
+    let b = document.getElementById('pwResetBadge');
+    if(!b){ b = document.createElement('span'); b.id = 'pwResetBadge'; b.title = '비밀번호 재설정 요청'; b.style.cssText = 'margin-left:auto; min-width:18px; padding:1px 6px; border-radius:9px; background:var(--neg); color:#fff; font-size:11px; font-weight:700; text-align:center;'; btn.appendChild(b); }
+    b.textContent = n; b.style.display = n ? '' : 'none';
+  }
+  if(n && n !== pwResetLastToast) showLedgerToast(`🔑 비밀번호 재설정 요청 ${n}건이 있습니다.\n승인관리 탭에서 승인하면 재설정 메일이 갑니다.`);
+  pwResetLastToast = n;
+  if(!pwResetBadgeTimer) pwResetBadgeTimer = setInterval(checkPwResetBadge, 5*60*1000);
+}
+// 비밀번호 재설정 요청(로그인 화면의 "비밀번호 재설정 요청") — 관리자가 승인하면 그때 재설정 메일을 보낸다.
+async function renderPwResetRequests(){
+  const box = document.getElementById('pwResetBox');
+  if(!box) return;
+  try{
+    const [snap, users] = await Promise.all([
+      fbDb.collection('password_reset_requests').where('status','==','pending').get(),
+      fbDb.collection('users').get(),
+    ]);
+    if(!document.getElementById('pwResetBox')) return;
+    if(snap.empty){ box.innerHTML = ''; return; }
+    const byEmail = new Map(users.docs.map(d=>[String(d.data().email||'').toLowerCase(), d.data()]));
+    const when = t => { try{ const d = t && t.toDate ? t.toDate() : null; return d ? d.toLocaleString('ko-KR',{ month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit' }) : ''; }catch(e){ return ''; } };
+    box.innerHTML = `<div style="padding:10px 12px; border:1px solid var(--gold); border-radius:8px; background:rgba(224,163,57,.08);">
+      <div style="font-size:13px; font-weight:600; margin-bottom:8px;">🔑 비밀번호 재설정 요청 ${snap.size}건 <span style="font-size:11px; color:var(--muted); font-weight:400;">— 승인하면 그 이메일로 재설정 링크가 갑니다</span></div>
+      ${snap.docs.map(doc=>{
+        const r = doc.data(), u = byEmail.get(String(r.email||'').toLowerCase());
+        const who = u ? `${escapeHtml(u.name||'')} ${u.approved ? '' : '<span style="color:var(--neg);">(승인 안 된 계정)</span>'}` : '<span style="color:var(--neg);">가입되지 않은 이메일</span>';
+        return `<div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 0; border-top:1px solid var(--line);">
+          <div><div style="font-size:13px;">${escapeHtml(r.email||'')} ${who}</div><div style="font-size:11px; color:var(--muted);">${when(r.requestedAt)} 요청</div></div>
+          <div style="white-space:nowrap;">
+            <button class="pwreset-ok" data-id="${escapeHtml(doc.id)}" ${u ? '' : 'disabled'} style="font-size:11.5px; padding:6px 10px; border-radius:6px; border:1px solid var(--pos); background:transparent; color:var(--pos); cursor:pointer;">승인(메일 보내기)</button>
+            <button class="pwreset-no" data-id="${escapeHtml(doc.id)}" style="font-size:11.5px; padding:6px 10px; border-radius:6px; border:1px solid var(--line); background:transparent; color:var(--muted); cursor:pointer; margin-left:4px;">거절</button>
+          </div></div>`;
+      }).join('')}</div>`;
+    const me = (fbAuth.currentUser && fbAuth.currentUser.email) || '';
+    box.querySelectorAll('.pwreset-ok').forEach(btn=>btn.addEventListener('click', async ()=>{
+      const email = btn.dataset.id;
+      if(!confirm(`${email} 로 비밀번호 재설정 메일을 보낼까요?`)) return;
+      btn.disabled = true;
+      try{
+        fbAuth.languageCode = 'ko';
+        await fbAuth.sendPasswordResetEmail(email);
+        await fbDb.collection('password_reset_requests').doc(email).update({ status:'sent', handledAt: firebase.firestore.FieldValue.serverTimestamp(), handledBy: me });
+        alert(`${email} 로 재설정 메일을 보냈습니다.\n받은 사람이 메일의 링크에서 새 비밀번호를 정하면 됩니다(스팸함도 확인하라고 알려주세요).`);
+      }catch(e){ alert('보내지 못했습니다: ' + (e.code === 'auth/user-not-found' ? '가입되지 않은 이메일입니다.' : (e.message||e))); }
+      renderPwResetRequests(); checkPwResetBadge();
+    }));
+    box.querySelectorAll('.pwreset-no').forEach(btn=>btn.addEventListener('click', async ()=>{
+      if(!confirm(`${btn.dataset.id} 의 재설정 요청을 거절할까요? (메일은 가지 않습니다)`)) return;
+      try{ await fbDb.collection('password_reset_requests').doc(btn.dataset.id).update({ status:'rejected', handledAt: firebase.firestore.FieldValue.serverTimestamp(), handledBy: me }); }
+      catch(e){ alert('처리하지 못했습니다: ' + (e.message||e)); }
+      renderPwResetRequests(); checkPwResetBadge();
+    }));
+  }catch(e){
+    console.error(e);
+    box.innerHTML = '<div style="font-size:12px; color:var(--neg);">비밀번호 재설정 요청을 불러오지 못했습니다.</div>';
+  }
+}
 async function renderAdminApprovalList(){
   const listEl = document.getElementById('adminApprovalList');
   if(!listEl) return; // user navigated away while loading
@@ -25600,25 +25667,24 @@ async function handleAuthSubmit(){
   }
 }
 document.getElementById('authSubmitBtn').addEventListener('click', handleAuthSubmit);
-// 비밀번호를 잊었을 때: 적은 이메일로 Firebase가 재설정 링크를 보낸다(링크에서 새 비밀번호를 정한 뒤 여기서 로그인).
+// 비밀번호를 잊었을 때: 관리자에게 재설정 요청을 남긴다(로그인 전이라도 요청 한 건은 쓸 수 있게 보안 규칙에서 열어 둠).
+// 관리자가 승인관리 탭에서 승인하면 그때 Firebase가 이 이메일로 재설정 링크를 보낸다.
 document.getElementById('authResetBtn').addEventListener('click', async ()=>{
   const errEl = document.getElementById('authErrorMsg');
-  const email = document.getElementById('authEmailInput').value.trim();
+  const email = document.getElementById('authEmailInput').value.trim().toLowerCase();
   errEl.style.color = '';
   if(!email){ errEl.textContent = '위 칸에 가입한 이메일을 적은 뒤 눌러주세요.'; document.getElementById('authEmailInput').focus(); return; }
-  if(!confirm(`${email} 로 비밀번호 재설정 메일을 보낼까요?`)) return;
+  if(!/^[^@\/\s]{1,64}@[^@\/\s]{1,190}$/.test(email)){ errEl.textContent = '이메일 형식이 올바르지 않습니다.'; return; }
+  if(!confirm(`${email} 의 비밀번호 재설정을 관리자에게 요청할까요?\n관리자가 승인하면 이 이메일로 재설정 링크가 갑니다.`)) return;
   const btn = document.getElementById('authResetBtn');
   btn.disabled = true;
   try{
-    fbAuth.languageCode = 'ko';
-    await fbAuth.sendPasswordResetEmail(email);
+    await fbDb.collection('password_reset_requests').doc(email).set({ email, status:'pending', requestedAt: firebase.firestore.FieldValue.serverTimestamp() });
     errEl.style.color = 'var(--pos, #2e7d32)';
-    errEl.textContent = `${email} 로 재설정 메일을 보냈습니다. 메일의 링크에서 새 비밀번호를 정한 뒤 로그인해주세요. (안 보이면 스팸함도 확인해주세요. 가입하지 않은 이메일이면 메일이 가지 않습니다)`;
+    errEl.textContent = `비밀번호 재설정을 요청했습니다. 관리자가 승인하면 ${email} 로 재설정 메일이 갑니다(스팸함도 확인해주세요). 메일의 링크에서 새 비밀번호를 정한 뒤 로그인해주세요.`;
   }catch(e){
-    const code = e && e.code || '';
-    errEl.textContent = code === 'auth/user-not-found' ? '가입되지 않은 이메일입니다. 회원가입 탭에서 가입해주세요.'
-      : code === 'auth/too-many-requests' ? '요청이 너무 많습니다. 잠시 뒤 다시 시도해주세요.'
-      : authFriendlyError(e);
+    console.error(e);
+    errEl.textContent = '요청을 보내지 못했습니다. 잠시 뒤 다시 시도하거나 관리자에게 직접 말씀해주세요.';
   }finally{ btn.disabled = false; }
 });
 document.getElementById('authPasswordConfirmInput').addEventListener('keydown', e=>{ if(e.key==='Enter') handleAuthSubmit(); });
@@ -25907,6 +25973,7 @@ async function routeSignedInUser(user){
     currentUserName = user.displayName || user.email || '관리자';
     document.getElementById('adminApprovalTabBtn').style.display = 'flex';
     startApp();
+    setTimeout(checkPwResetBadge, 3000);
     setupAdminPushNotifications();
     setupUserPushNotifications(user);
     return;
@@ -25923,6 +25990,7 @@ async function routeSignedInUser(user){
       if(data.isAdmin === true){
         isAdminUser = true;
         document.getElementById('adminApprovalTabBtn').style.display = 'flex';
+        setTimeout(checkPwResetBadge, 3000);
       }
       startApp(data.isAdmin === true ? null : (Array.isArray(data.allowedTabs) ? data.allowedTabs : null));
       setupUserPushNotifications(user);
