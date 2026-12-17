@@ -791,6 +791,7 @@ body:not(.can-export) #profitListExportBtn, body:not(.can-export) #inquiryExport
       </div>
       <div id="authErrorMsg" style="color:var(--neg); font-size:12.5px; margin-top:10px; min-height:1em;"></div>
       <button id="authSubmitBtn" style="width:100%; margin-top:6px; padding:12px; border-radius:7px; border:none; background:var(--gold); color:#fff; font-size:14.5px; font-weight:600; cursor:pointer;">로그인</button>
+      <div id="authResetRow" style="text-align:center; margin-top:12px; font-size:12.5px; color:var(--muted);">비밀번호를 잊으셨나요? <button id="authResetBtn" type="button" style="background:none; border:none; padding:0; color:var(--gold); font-size:12.5px; text-decoration:underline; cursor:pointer;">비밀번호 재설정 메일 보내기</button></div>
     </div>
 
     <div id="authPendingView" style="display:none; text-align:center;">
@@ -25544,7 +25545,9 @@ function setAuthMode(mode){
   document.getElementById('authPasswordConfirmInput').style.display = isSignup ? '' : 'none';
   document.getElementById('authPasswordHint').style.display = isSignup ? '' : 'none';
   document.getElementById('authSubmitBtn').textContent = isSignup ? '가입 신청' : '로그인';
+  document.getElementById('authResetRow').style.display = isSignup ? 'none' : '';
   document.getElementById('authErrorMsg').textContent = '';
+  document.getElementById('authErrorMsg').style.color = '';
 }
 document.getElementById('authTabLogin').addEventListener('click', ()=>setAuthMode('login'));
 document.getElementById('authTabSignup').addEventListener('click', ()=>setAuthMode('signup'));
@@ -25558,7 +25561,7 @@ async function handleAuthSubmit(){
   const email = document.getElementById('authEmailInput').value.trim();
   const password = document.getElementById('authPasswordInput').value;
   const errEl = document.getElementById('authErrorMsg');
-  errEl.textContent = '';
+  errEl.textContent = ''; errEl.style.color = '';
   if(!email || !password){ errEl.textContent = '이메일과 비밀번호를 입력해주세요.'; return; }
 
   const btn = document.getElementById('authSubmitBtn');
@@ -25597,6 +25600,27 @@ async function handleAuthSubmit(){
   }
 }
 document.getElementById('authSubmitBtn').addEventListener('click', handleAuthSubmit);
+// 비밀번호를 잊었을 때: 적은 이메일로 Firebase가 재설정 링크를 보낸다(링크에서 새 비밀번호를 정한 뒤 여기서 로그인).
+document.getElementById('authResetBtn').addEventListener('click', async ()=>{
+  const errEl = document.getElementById('authErrorMsg');
+  const email = document.getElementById('authEmailInput').value.trim();
+  errEl.style.color = '';
+  if(!email){ errEl.textContent = '위 칸에 가입한 이메일을 적은 뒤 눌러주세요.'; document.getElementById('authEmailInput').focus(); return; }
+  if(!confirm(`${email} 로 비밀번호 재설정 메일을 보낼까요?`)) return;
+  const btn = document.getElementById('authResetBtn');
+  btn.disabled = true;
+  try{
+    fbAuth.languageCode = 'ko';
+    await fbAuth.sendPasswordResetEmail(email);
+    errEl.style.color = 'var(--pos, #2e7d32)';
+    errEl.textContent = `${email} 로 재설정 메일을 보냈습니다. 메일의 링크에서 새 비밀번호를 정한 뒤 로그인해주세요. (안 보이면 스팸함도 확인해주세요. 가입하지 않은 이메일이면 메일이 가지 않습니다)`;
+  }catch(e){
+    const code = e && e.code || '';
+    errEl.textContent = code === 'auth/user-not-found' ? '가입되지 않은 이메일입니다. 회원가입 탭에서 가입해주세요.'
+      : code === 'auth/too-many-requests' ? '요청이 너무 많습니다. 잠시 뒤 다시 시도해주세요.'
+      : authFriendlyError(e);
+  }finally{ btn.disabled = false; }
+});
 document.getElementById('authPasswordConfirmInput').addEventListener('keydown', e=>{ if(e.key==='Enter') handleAuthSubmit(); });
 document.getElementById('authPasswordInput').addEventListener('keydown', e=>{ if(e.key==='Enter') handleAuthSubmit(); });
 
