@@ -33,6 +33,20 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    // 비밀번호 재설정 요청 — 비밀번호를 잊은 사람은 로그인 전이라, 로그인하지 않아도 자기 이메일로 된
+    // "대기" 요청 한 건만 쓸 수 있다(문서 id = 이메일, 같은 이메일은 덮어씀). 읽기·처리는 관리자만.
+    // 관리자가 승인관리 탭에서 승인하면 그때 재설정 메일이 간다.
+    match /password_reset_requests/{rid} {
+      allow read, delete: if isAdmin();
+      allow create, update: if isAdmin() || (
+        rid.size() <= 254
+        && rid.matches('^[^@/\\s]{1,64}@[^@/\\s]{1,190}$')
+        && request.resource.data.keys().hasOnly(['email', 'status', 'requestedAt'])
+        && request.resource.data.email == rid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.requestedAt == request.time);
+    }
+
     match /app_data/{key} {
       allow read, write: if request.auth != null
         && (isAdmin() || myDoc().get('approved', false) == true);
