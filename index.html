@@ -8677,21 +8677,23 @@ const ALL_TABS = [
   { key:'history', label:'변동내역' },
 ];
 
-// 관리자에게: 대기 중인 비밀번호 재설정 요청이 있으면 승인관리 탭 옆에 건수를 띄우고 처음 한 번 알린다(5분마다 다시 확인).
-let pwResetBadgeTimer = null, pwResetLastToast = -1;
-async function checkPwResetBadge(){
-  if(!isAdminUser) return;
-  let n = 0;
-  try{ n = (await fbDb.collection('password_reset_requests').where('status','==','pending').get()).size; }catch(e){ console.warn('재설정 요청 확인 실패', e); return; }
-  const btn = document.getElementById('adminApprovalTabBtn');
-  if(btn){
-    let b = document.getElementById('pwResetBadge');
-    if(!b){ b = document.createElement('span'); b.id = 'pwResetBadge'; b.title = '비밀번호 재설정 요청'; b.style.cssText = 'margin-left:auto; min-width:18px; padding:1px 6px; border-radius:9px; background:var(--neg); color:#fff; font-size:11px; font-weight:700; text-align:center;'; btn.appendChild(b); }
-    b.textContent = n; b.style.display = n ? '' : 'none';
-  }
-  if(n && n !== pwResetLastToast) showLedgerToast(`🔑 비밀번호 재설정 요청 ${n}건이 있습니다.\n승인관리 탭에서 승인하면 재설정 메일이 갑니다.`);
-  pwResetLastToast = n;
-  if(!pwResetBadgeTimer) pwResetBadgeTimer = setInterval(checkPwResetBadge, 5*60*1000);
+// 관리자에게: 대기 중인 비밀번호 재설정 요청을 실시간으로 지켜본다 — 요청이 들어오면 승인관리 탭 옆 건수가 바로 바뀌고
+// 안내가 뜨며, 승인관리 화면을 보고 있으면 목록도 바로 다시 그린다(예전엔 5분마다·탭을 열 때만 확인해서 늦게 보였다).
+let pwResetUnsub = null, pwResetLastToast = -1;
+function checkPwResetBadge(){
+  if(!isAdminUser || pwResetUnsub) return;
+  pwResetUnsub = fbDb.collection('password_reset_requests').where('status','==','pending').onSnapshot(snap=>{
+    const n = snap.size;
+    const btn = document.getElementById('adminApprovalTabBtn');
+    if(btn){
+      let b = document.getElementById('pwResetBadge');
+      if(!b){ b = document.createElement('span'); b.id = 'pwResetBadge'; b.title = '비밀번호 재설정 요청'; b.style.cssText = 'margin-left:auto; min-width:18px; padding:1px 6px; border-radius:9px; background:var(--neg); color:#fff; font-size:11px; font-weight:700; text-align:center;'; btn.appendChild(b); }
+      b.textContent = n; b.style.display = n ? '' : 'none';
+    }
+    if(n > Math.max(0, pwResetLastToast)) showLedgerToast(`🔑 비밀번호 재설정 요청 ${n}건이 있습니다.\n승인관리 탭에서 승인하면 재설정 메일이 갑니다.`);
+    pwResetLastToast = n;
+    if(document.getElementById('pwResetBox')) renderPwResetRequests();
+  }, err=>{ console.warn('재설정 요청 확인 실패', err); pwResetUnsub = null; setTimeout(checkPwResetBadge, 60000); });
 }
 // 비밀번호 재설정 요청(로그인 화면의 "비밀번호 재설정 요청") — 관리자가 승인하면 그때 재설정 메일을 보낸다.
 async function renderPwResetRequests(){
