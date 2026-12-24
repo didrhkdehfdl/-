@@ -8695,6 +8695,56 @@ function checkPwResetBadge(){
     if(document.getElementById('pwResetBox')) renderPwResetRequests();
   }, err=>{ console.warn('재설정 요청 확인 실패', err); pwResetUnsub = null; setTimeout(checkPwResetBadge, 60000); });
 }
+// 재설정 링크를 관리자가 직접 만들어 복사(엑셀 도우미 v85 — 이 PC의 Firebase 관리자 로그인으로 만든다).
+const PW_RESET_LINK_HELPER_MIN = 85;
+function pwResetDirectHtml(){
+  return `<div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:10px; padding-top:8px; border-top:1px dashed var(--line); font-size:11.5px; color:var(--muted);">
+    요청 없이 바로: <input id="pwResetDirectEmail" type="email" placeholder="가입한 이메일" style="flex:1; min-width:180px; font-size:12px; padding:5px 8px; border-radius:6px; border:1px solid var(--line); background:var(--panel); color:var(--text);">
+    <button class="pwreset-link" data-direct="1" style="font-size:11.5px; padding:6px 10px; border-radius:6px; border:1px solid var(--gold); background:transparent; color:var(--gold); cursor:pointer;">🔗 링크 만들기</button>
+  </div>`;
+}
+function showPwResetLinkDialog(email, link){
+  const ov = document.createElement('div');
+  ov.style.cssText = 'position:fixed; inset:0; z-index:300; background:rgba(0,0,0,.45); display:flex; align-items:center; justify-content:center; padding:16px;';
+  ov.innerHTML = `<div style="background:var(--panel); color:var(--text); border-radius:10px; padding:18px; max-width:560px; width:100%; box-shadow:0 8px 30px rgba(0,0,0,.3);">
+    <div style="font-size:14px; font-weight:700; margin-bottom:6px;">🔗 ${escapeHtml(email)} 재설정 링크</div>
+    <div style="font-size:12px; color:var(--muted); line-height:1.6; margin-bottom:8px;">카카오톡 등으로 <b>본인에게만</b> 보내세요. 링크를 연 사람이 새 비밀번호를 정합니다. 약 1시간 뒤 만료되고 한 번만 쓸 수 있습니다.</div>
+    <textarea readonly style="width:100%; height:86px; font-size:11.5px; padding:8px; border-radius:6px; border:1px solid var(--line); background:var(--panel-2); color:var(--text); resize:none;">${escapeHtml(link)}</textarea>
+    <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:10px;">
+      <span class="pwl-msg" style="font-size:12px; color:var(--pos); align-self:center;"></span>
+      <button class="pwl-copy" style="font-size:12.5px; padding:8px 14px; border-radius:7px; border:none; background:var(--gold); color:#fff; cursor:pointer;">복사</button>
+      <button class="pwl-close" style="font-size:12.5px; padding:8px 14px; border-radius:7px; border:1px solid var(--line); background:transparent; color:var(--text); cursor:pointer;">닫기</button>
+    </div></div>`;
+  document.body.appendChild(ov);
+  const ta = ov.querySelector('textarea');
+  const copy = async ()=>{
+    try{ await navigator.clipboard.writeText(link); }catch(e){ ta.select(); document.execCommand('copy'); }
+    ov.querySelector('.pwl-msg').textContent = '복사했습니다 — 카톡 창에 붙여넣기(Ctrl+V) 하세요.';
+  };
+  ov.querySelector('.pwl-copy').addEventListener('click', copy);
+  ov.querySelector('.pwl-close').addEventListener('click', ()=>ov.remove());
+  ov.addEventListener('click', e=>{ if(e.target === ov) ov.remove(); });
+  copy();
+}
+function wirePwResetLinkButtons(box){
+  box.querySelectorAll('.pwreset-link').forEach(btn=>btn.addEventListener('click', async ()=>{
+    const direct = !!btn.dataset.direct;
+    const email = direct ? String((document.getElementById('pwResetDirectEmail')||{}).value||'').trim().toLowerCase() : btn.dataset.id;
+    if(!email){ alert('이메일을 적어 주세요.'); return; }
+    const label = btn.textContent; btn.disabled = true; btn.textContent = '만드는 중…';
+    try{
+      await checkExcelHelper();
+      if(!excelHelperRunning) throw new Error('엑셀 도우미가 꺼져 있습니다. 링크는 관리자 PC(엑셀 도우미가 켜진 PC)에서 만들 수 있습니다.');
+      if(excelHelperVersion < PW_RESET_LINK_HELPER_MIN) throw new Error(`엑셀 도우미가 예전 버전(v${excelHelperVersion})입니다. 잠시 뒤 자동으로 새 버전으로 바뀌면 다시 눌러 주세요.`);
+      const r = await excelHelperCall('/pwresetlink', { email, idToken: await fbAuth.currentUser.getIdToken() }, 60000);
+      showPwResetLinkDialog(r.email, r.link);
+      if(!direct){
+        try{ await fbDb.collection('password_reset_requests').doc(email).update({ status:'sent', method:'link', handledAt: firebase.firestore.FieldValue.serverTimestamp(), handledBy: (fbAuth.currentUser && fbAuth.currentUser.email) || '' }); }catch(e){ console.warn(e); }
+      }
+    }catch(e){ alert('링크를 만들지 못했습니다: ' + (e.message||e)); }
+    finally{ btn.disabled = false; btn.textContent = label; }
+  }));
+}
 // 비밀번호 재설정 요청(로그인 화면의 "비밀번호 재설정 요청") — 관리자가 승인하면 그때 재설정 메일을 보낸다.
 async function renderPwResetRequests(){
   const box = document.getElementById('pwResetBox');
@@ -8706,7 +8756,8 @@ async function renderPwResetRequests(){
     ]);
     if(!document.getElementById('pwResetBox')) return;
     if(snap.empty){
-      box.innerHTML = `<div style="padding:10px 12px; border:1px solid var(--line); border-radius:8px; font-size:12.5px; color:var(--muted);">🔑 <b style="color:var(--text);">비밀번호 재설정 요청</b> — 대기 중인 요청이 없습니다.<div style="font-size:11.5px; margin-top:3px;">사용자가 로그인 화면에서 이메일을 적고 "비밀번호 재설정 요청"을 누르면 여기에 뜹니다. 승인하면 그때 재설정 메일이 갑니다.</div></div>`;
+      box.innerHTML = `<div style="padding:10px 12px; border:1px solid var(--line); border-radius:8px; font-size:12.5px; color:var(--muted);">🔑 <b style="color:var(--text);">비밀번호 재설정 요청</b> — 대기 중인 요청이 없습니다.<div style="font-size:11.5px; margin-top:3px;">사용자가 로그인 화면에서 이메일을 적고 "비밀번호 재설정 요청"을 누르면 여기에 뜹니다. 승인하면 그때 재설정 메일이 갑니다.</div>${pwResetDirectHtml()}</div>`;
+      wirePwResetLinkButtons(box);
       return;
     }
     const byEmail = new Map(users.docs.map(d=>[String(d.data().email||'').toLowerCase(), d.data()]));
@@ -8719,10 +8770,12 @@ async function renderPwResetRequests(){
         return `<div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 0; border-top:1px solid var(--line);">
           <div><div style="font-size:13px;">${escapeHtml(r.email||'')} ${who}</div><div style="font-size:11px; color:var(--muted);">${when(r.requestedAt)} 요청</div></div>
           <div style="white-space:nowrap;">
+            <button class="pwreset-link" data-id="${escapeHtml(doc.id)}" ${u ? '' : 'disabled'} title="재설정 링크를 만들어 복사합니다. 카카오톡 등으로 본인에게 직접 보내세요(회사 메일이 재설정 메일을 막을 때)." style="font-size:11.5px; padding:6px 10px; border-radius:6px; border:1px solid var(--gold); background:transparent; color:var(--gold); cursor:pointer; margin-right:4px;">🔗 링크 만들기</button>
             <button class="pwreset-ok" data-id="${escapeHtml(doc.id)}" ${u ? '' : 'disabled'} style="font-size:11.5px; padding:6px 10px; border-radius:6px; border:1px solid var(--pos); background:transparent; color:var(--pos); cursor:pointer;">승인(메일 보내기)</button>
             <button class="pwreset-no" data-id="${escapeHtml(doc.id)}" style="font-size:11.5px; padding:6px 10px; border-radius:6px; border:1px solid var(--line); background:transparent; color:var(--muted); cursor:pointer; margin-left:4px;">거절</button>
           </div></div>`;
-      }).join('')}</div>`;
+      }).join('')}${pwResetDirectHtml()}</div>`;
+    wirePwResetLinkButtons(box);
     const me = (fbAuth.currentUser && fbAuth.currentUser.email) || '';
     box.querySelectorAll('.pwreset-ok').forEach(btn=>btn.addEventListener('click', async ()=>{
       const email = btn.dataset.id;
@@ -16558,7 +16611,7 @@ const EXCEL_HELPER_ROUTE_LABELS = {
   '/cardmaster/carmap':'통합본 차량매핑', '/cardmaster/alignlayout':'통합본 양식 맞추기', '/omlist/write':'O&M 리스트 엑셀 반영',
   '/sagup/write':'사급 실적리스트 엑셀 반영', '/docno/reserve':'문서번호 대장(한글)에서 번호 받기', '/lunchdup/save':'점심체크 중복 결과를 이 PC에 남기기', '/profitledger/write':'사급 건별 정산 엑셀 반영', '/corpcard/write':'법인카드 PC 파일 저장',
   '/corpcard/reportpdf':'사용내역서 PDF 만들기', '/readvalues':'엑셀 파일 읽기', '/read':'엑셀 파일 읽기', '/write':'엑셀 파일 저장',
-  '/prestige/write':'품위유지비 엑셀 반영', '/pick':'파일 선택 창', '/contractopen':'계약서 열기', '/draftsave':'기안서 폴더에 저장', '/draftprint':'기안 인쇄', '/draftoverwrite':'기안서 폴더에 저장', '/latestfile':'최신 파일 찾기',
+  '/prestige/write':'품위유지비 엑셀 반영', '/pick':'파일 선택 창', '/contractopen':'계약서 열기', '/draftsave':'기안서 폴더에 저장', '/draftprint':'기안 인쇄', '/pwresetlink':'재설정 링크 만들기', '/draftoverwrite':'기안서 폴더에 저장', '/latestfile':'최신 파일 찾기',
 };
 (function(){
   let el = null, busy = false, expanded = false, lastPing = 0;
@@ -26043,7 +26096,7 @@ async function routeSignedInUser(user){
 $ErrorActionPreference = 'Stop'
 $Port = 39217
 $AllowedOrigin = '__ALLOWED_ORIGIN__'
-$Version = '84'
+$Version = '85'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -26312,6 +26365,59 @@ function Handle-DraftPrint($body){
     Release-Workbook $xl $wb $true
     try { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue } catch {}
   }
+}
+# 비밀번호 재설정 링크 만들기 — 회사 메일이 Firebase 재설정 메일을 막아 못 받는 경우, 관리자가 링크를 받아 카톡 등으로 직접 보낸다.
+# 이 PC에 로그인된 Firebase CLI 계정(프로젝트 관리자)의 권한으로 만든다. 부른 사람이 앱 관리자인지 그 사람의 로그인 토큰으로 확인한다.
+$script:FbProject = 'chanho-3f3b7'
+$script:FbApiKey = 'AIzaSyCRUnr99J5LPYOS-BmeG_peLJ6mLw-w1WM'
+$script:FbFixedAdmins = @('pract@naver.com','chanho@admin.com')
+function Invoke-FbJson([string]$method, [string]$url, $obj, [string]$token){
+  $h = @{}
+  if($token){ $h['Authorization'] = "Bearer $token"; $h['X-Goog-User-Project'] = $script:FbProject }
+  $args2 = @{ Method=$method; Uri=$url; Headers=$h; UseBasicParsing=$true; TimeoutSec=30 }
+  if($null -ne $obj){ $args2['Body'] = [Text.Encoding]::UTF8.GetBytes(($obj | ConvertTo-Json -Depth 5 -Compress)); $args2['ContentType'] = 'application/json; charset=utf-8' }
+  try { return Invoke-RestMethod @args2 }
+  catch {
+    $msg = $_.Exception.Message
+    try { $sr = New-Object IO.StreamReader($_.Exception.Response.GetResponseStream()); $t = $sr.ReadToEnd(); if($t){ $msg = $t } } catch {}
+    throw "Firebase 요청 실패: $msg"
+  }
+}
+function Get-FbAdminToken(){
+  $cfg = Join-Path $env:USERPROFILE '.config\configstore\firebase-tools.json'
+  if(-not (Test-Path -LiteralPath $cfg)){ throw '이 PC에 Firebase 관리자 로그인 정보가 없습니다(firebase login 필요). 링크는 관리자 PC에서만 만들 수 있습니다.' }
+  $j = [IO.File]::ReadAllText($cfg, [Text.Encoding]::UTF8) | ConvertFrom-Json
+  $rt = [string]$j.tokens.refresh_token
+  if(-not $rt){ throw 'Firebase 로그인 정보가 비어 있습니다(firebase login 다시 필요).' }
+  $form = @{ grant_type='refresh_token'; refresh_token=$rt; client_id='563584335869-fgrhgmd47bqnekij5i8b5pr03ho849e6.apps.googleusercontent.com'; client_secret='j9iVZfS8kkCEFUPaAeJV0sAi' }
+  try { $r = Invoke-RestMethod -Method Post -Uri 'https://oauth2.googleapis.com/token' -Body $form -UseBasicParsing -TimeoutSec 30 }
+  catch { throw 'Firebase 관리자 로그인이 만료됐습니다. 이 PC에서 firebase login 을 다시 해야 합니다.' }
+  return [string]$r.access_token
+}
+function Handle-PwResetLink($body){
+  $email = ([string]$body.email).Trim().ToLower()
+  if($email -notmatch '^[^@/\s]{1,64}@[^@/\s]{1,190}$'){ throw "이메일 형식이 올바르지 않습니다: $email" }
+  $idToken = [string]$body.idToken
+  if(-not $idToken){ throw '앱 로그인 정보가 없습니다. 다시 로그인한 뒤 해 주세요.' }
+  # 부른 사람 확인: 앱 로그인 토큰 → 계정, 고정 관리자이거나 users 문서의 isAdmin 이어야 한다.
+  try { $me = Invoke-FbJson 'POST' "https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=$($script:FbApiKey)" @{ idToken=$idToken } $null }
+  catch { throw '앱 로그인을 확인하지 못했습니다. 앱에서 로그아웃 후 다시 로그인한 뒤 해 주세요.' }
+  $u = @($me.users)[0]
+  if(-not $u){ throw '앱 로그인을 확인하지 못했습니다. 다시 로그인한 뒤 해 주세요.' }
+  $tok = Get-FbAdminToken
+  $isAdmin = $script:FbFixedAdmins -contains ([string]$u.email).ToLower()
+  if(-not $isAdmin){
+    try { $d = Invoke-FbJson 'GET' "https://firestore.googleapis.com/v1/projects/$($script:FbProject)/databases/(default)/documents/users/$($u.localId)" $null $tok; $isAdmin = [bool]$d.fields.isAdmin.booleanValue } catch {}
+  }
+  if(-not $isAdmin){ throw '관리자만 재설정 링크를 만들 수 있습니다.' }
+  $look = Invoke-FbJson 'POST' "https://identitytoolkit.googleapis.com/v1/projects/$($script:FbProject)/accounts:lookup" @{ email=@($email) } $tok
+  if(-not $look.users){ throw "가입되지 않은 이메일입니다: $email" }
+  $r = Invoke-FbJson 'POST' "https://identitytoolkit.googleapis.com/v1/projects/$($script:FbProject)/accounts:sendOobCode" @{ requestType='PASSWORD_RESET'; email=$email; returnOobLink=$true; targetProjectId=$script:FbProject } $tok
+  $link = [string]$r.oobLink
+  if(-not $link){ throw '링크를 받지 못했습니다.' }
+  $link = $link -replace '([?&])lang=[^&]*', '$1lang=ko'
+  Log "재설정 링크 만듦: $email (요청 $($u.email))"
+  return @{ ok=$true; email=$email; link=$link }
 }
 function Handle-ContractOpen($body){
   $p = [string]$body.path
@@ -28807,6 +28913,7 @@ function Handle-Context($ctx){
       '/docno/reserve'    { Handle-DocNoReserve $body }
       '/contractopen'     { Handle-ContractOpen $body }
       '/draftprint'       { Handle-DraftPrint $body }
+      '/pwresetlink'      { Handle-PwResetLink $body }
       '/lunchdup/save'    {
         # 법인카드 탭의 "점심체크와 겹치는 식대" 결과를 이 PC에 남긴다 — 점심식대 기안서 예약작업이 특이건 칸을 채울 때 읽음.
         # 받은 글을 정해진 폴더의 이중사용_YYYY-MM.json 에만 쓴다(다른 경로는 받지 않음).
