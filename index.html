@@ -14511,8 +14511,8 @@ const CORP_CARD_LIST_KEY = 'corp-card-list';
 // "개인불출카드"로 본다. "경기지사 법인카드 수불부" 표를 그대로 옮겨온
 // 최초 분류이고, 카드마다 나중에 화면의 종류 선택 칸으로 바꿀 수도 있다.
 const CORP_CARD_CATEGORY_LAST4 = {
-  shared: ['8992','9901','5967','4996'],   // 1995(이진원)·5979(서준호)는 2026-12부터 개인불출카드
-  safety: ['0966','0949','0931','1951'],
+  shared: ['8992','9901','5967','4996','7939','7923'],   // 1995(이진원)·5979(서준호)는 2026-12부터 개인불출카드, 7939·7923(예전 안전카드 0949·0931)은 2027-01부터 공용
+  safety: ['0966','1951'],
   supplies: ['5927','2901'],
   office: ['0905'],
   offset: ['9916'],
@@ -14617,6 +14617,40 @@ function migrateCorpCardOwners202612(){
 }
 const CORP_CARD_REISSUE_FROM_YM = '2026-12';
 const digitsOf = v => String(v||'').replace(/\D/g,'');
+// 안전카드 0949·0931 재발급 → 7939·7923, 공용카드 3·4번째(9901·8992 다음)로 옮김. 2026년 달은 예전 번호, 2027-01부터 새 번호.
+const CORP_CARD_SHARED_202701 = [['4140-0307-8554-0949','4140-0332-7032-7939'], ['4140-0307-8554-0931','4140-0332-7030-7923']];
+function migrateCorpCardShared202701(){
+  let changed = 0;
+  const cards = corpCardState.cards;
+  const moved = [];
+  CORP_CARD_SHARED_202701.forEach(([oldNo, newNo])=>{
+    const od = digitsOf(oldNo), nd = digitsOf(newNo);
+    let card = cards.find(c=>digitsOf(c.cardNumber) === nd);
+    if(!card){
+      card = cards.find(c=>digitsOf(c.cardNumber) === od);
+      if(!card){ console.warn('번호를 바꿀 카드를 찾지 못함', od.slice(-4)); return; }
+      let hist = (card.numberHistory && card.numberHistory.length) ? card.numberHistory.slice() : [{ fromMonth:1, cardNumber: card.cardNumber }];
+      hist = hist.filter(x=>cardHistYm(x) < '2027-01');
+      hist.push({ fromMonth:1, fromYm:'2027-01', cardNumber: newNo });
+      card.numberHistory = hist;
+      if(!card.label || card.label === od.slice(-4)) card.label = nd.slice(-4);
+      card.cardNumber = newNo;
+      moved.push(card);
+      changed++;
+    }
+    if(card.category !== 'shared'){ card.category = 'shared'; changed++; }
+  });
+  // 처음 옮길 때만 순서를 공용카드 9901·8992 바로 다음(3·4번째)으로.
+  if(moved.length){
+    moved.forEach(c=>cards.splice(cards.indexOf(c), 1));
+    const order = CORP_CARD_SHARED_202701.map(([,n])=>digitsOf(n));
+    moved.sort((a,b)=>order.indexOf(digitsOf(a.cardNumber)) - order.indexOf(digitsOf(b.cardNumber)));
+    let at = -1;
+    cards.forEach((c,i)=>{ if(['9901','8992'].includes(digitsOf(c.cardNumber).slice(-4))) at = i; });
+    cards.splice(at >= 0 ? at+1 : cards.length, 0, ...moved);
+  }
+  return changed;
+}
 function migrateCorpCardReissue202612(){
   let changed = 0;
   const cards = corpCardState.cards.filter(c=>!isPrestigeCard(c));
@@ -15168,6 +15202,8 @@ async function ensureCorpCardLoadedInner(){
     try{ relinkCorpCardReissue202612(); }catch(e){ console.warn('새 카드 파일 연결 실패', e); }
     // 1995(이진원)·5979(서준호) → 개인불출카드
     if(saved && !(lastLoadMeta[CORP_CARD_LIST_KEY] && lastLoadMeta[CORP_CARD_LIST_KEY].error) && migrateCorpCardOwners202612()) categoryChanged = true;
+    // 0949·0931 → 7939·7923 공용카드
+    if(saved && !(lastLoadMeta[CORP_CARD_LIST_KEY] && lastLoadMeta[CORP_CARD_LIST_KEY].error) && migrateCorpCardShared202701()) categoryChanged = true;
     if(categoryChanged) await saveCorpCardList();
     const needsMonthFix = [];
     for(const card of corpCardState.cards){
