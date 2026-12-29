@@ -11768,7 +11768,7 @@ function bindCardMasterLinkButtons(rerender){
       btn.textContent = '엑셀에서 채우는 중… 0%';
       const stopProgress = watchExcelHelperProgress(t => { btn.textContent = `엑셀에서 채우는 중… ${t}`; });
       let r;
-      try{ r = await excelHelperCall('/cardmaster/write', { path: getLinkedFile(key).path, months, allCards: cardMasterAllCards() }, 10*60*1000); }
+      try{ r = await excelHelperCall('/cardmaster/write', { path: getLinkedFile(key).path, months, allCards: cardMasterAllCards() }, 30*60*1000); }
       finally{ stopProgress(); }
       rememberCardMasterWritten(t.id, months);
       await rebaseCardMasterFile(t.id);
@@ -11816,7 +11816,7 @@ async function downloadCardMasterViaHelper(tmplId, onlyMonth, onStatus){
   try{
     const stopProgress = onStatus ? watchExcelHelperProgress(t => onStatus(`엑셀에서 채우는 중… ${t}`)) : ()=>{};
     let r;
-    try{ r = await excelHelperCall('/cardmaster/write', { path: put.path, months, allCards: cardMasterAllCards() }, 10*60*1000); }
+    try{ r = await excelHelperCall('/cardmaster/write', { path: put.path, months, allCards: cardMasterAllCards() }, 30*60*1000); }
     finally{ stopProgress(); }
     const res = await excelHelperFetch('/read', { headers:{ 'Content-Type':'application/json' }, body: JSON.stringify({ path: put.path }) });
     if(!/octet-stream/.test(res.headers.get('Content-Type')||'')){ await excelHelperJson(res); throw new Error('채운 파일을 읽지 못했습니다.'); }
@@ -11909,7 +11909,8 @@ const CARD_MASTER_SNAP_KEY = 'cardmaster-snap-v1';
 function cardMasterSnapAll(){ try{ return JSON.parse(localStorage.getItem(CARD_MASTER_SNAP_KEY)||'{}')||{}; }catch(e){ return {}; } }
 function cardMasterSnapSave(all){ try{ localStorage.setItem(CARD_MASTER_SNAP_KEY, JSON.stringify(all)); }catch(e){} }
 function cardMasterMonthSig(m){
-  const str = JSON.stringify(m.cards.map(c=>[c.last4, c.rows]));
+  // 카드 목록 순서만 바뀐 것은 내용이 바뀐 게 아니다 — 끝 4자리 순으로 맞춰 비교한다(2026-12-29: 순서를 바꾸자 1년치를 다시 씀).
+  const str = JSON.stringify(m.cards.map(c=>[c.last4, c.rows]).sort((a,b)=>a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   let h = 0; for(let i=0;i<str.length;i++){ h = (h*31 + str.charCodeAt(i)) | 0; }
   return `${str.length}:${h}`;
 }
@@ -12004,13 +12005,27 @@ const flushCardMasterAutoWrite = debounce(async ()=>{
       }).filter(m=>m.cards.length);
       if(!months.length) continue;
       const label = months.map(m=>m.num+'월').join('·');
-      setCardMasterAutoNote(`통합본 PC 파일에 ${label} 자동 갱신 중… 0%`);
-      const stop = watchExcelHelperProgress(txt => setCardMasterAutoNote(`통합본 PC 파일에 ${label} 자동 갱신 중… ${txt}`));
-      let r;
-      try{ r = await excelHelperCall('/cardmaster/write', { path: link.path, months, allCards }, 10*60*1000); }
-      finally{ stop(); }
-      rememberCardMasterWritten(t.id, months.map(m=>byNum.get(m.num) || { num:m.num, cards:[] }));
-      await rebaseCardMasterFile(t.id);   // 방금 쓴 내용을 "파일에서 고친 것"으로 착각하지 않게 기준을 다시 잡는다
+      // 여러 달을 한 번에 쓰면 10분을 넘겨 답을 못 받고, 쓴 것을 기억하지 못해 처음부터 다시 쓰기를 되풀이한다
+      // (2026-12-28~29, 1년치를 11분마다 계속 씀) — 2달씩 나눠 쓰고, 쓴 달은 바로 기억해 실패해도 거기서부터 잇는다.
+      const r = { applied:0, skipped:[], noBlock:[], created:[], newBlocks:[], report:[] };
+      let wrote = false;
+      try{
+        for(let i=0;i<months.length;i+=2){
+          const part = months.slice(i, i+2);
+          const now = months.length > 2 ? `${label} 중 ${part.map(m=>m.num+'월').join('·')}` : label;
+          setCardMasterAutoNote(`통합본 PC 파일에 ${now} 자동 갱신 중… 0%`);
+          const stop = watchExcelHelperProgress(txt => setCardMasterAutoNote(`통합본 PC 파일에 ${now} 자동 갱신 중… ${txt}`));
+          let pr;
+          try{ pr = await excelHelperCall('/cardmaster/write', { path: link.path, months: part, allCards }, 10*60*1000); }
+          finally{ stop(); }
+          wrote = true;
+          rememberCardMasterWritten(t.id, part.map(m=>byNum.get(m.num) || { num:m.num, cards:[] }));
+          r.applied += pr.applied || 0;
+          ['skipped','noBlock','created','newBlocks','report'].forEach(k=>{ r[k] = r[k].concat(pr[k] || []); });
+        }
+      }finally{
+        if(wrote) await rebaseCardMasterFile(t.id);   // 방금 쓴 내용을 "파일에서 고친 것"으로 착각하지 않게 기준을 다시 잡는다
+      }
       // 처음 자동 갱신할 때는 나머지 달은 이미 파일과 같다고 보고 기준만 잡는다(전체 달을 매번 다시 쓰지 않게).
       if(firstTime) rememberCardMasterWritten(t.id, full.filter(m=>!nums.has(m.num)));
       const time = new Date().toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'});
