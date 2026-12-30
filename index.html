@@ -17164,7 +17164,7 @@ function openCorpCardUsageDocPrint(rows, card){
   document.body.classList.add('printing-preview');
   const portraitBtn = document.getElementById('printPortraitBtn');
   portraitBtn.textContent = '법인카드 사용내역서 인쇄';
-  portraitBtn.onclick = () => openPrintWindow(html, 'size:portrait; margin:12mm;');
+  portraitBtn.onclick = () => openPrintWindow(html, null, 'fit');
   document.getElementById('printLandscapeBtn').style.display = 'none';
   pdfFilenameOverride = `법인카드_사용내역서_${card.label||card.cardNumber}_${isoDate(new Date())}`;
 }
@@ -18444,7 +18444,7 @@ async function openCorpCardMonthPrintPreview(card, month, rows, onExported){
   landscapeBtn.style.display = 'none';
   portraitBtn.style.display = '';
   portraitBtn.textContent = '법인카드 관리대장 인쇄 (세로 1장)';
-  portraitBtn.onclick = () => { openPrintWindow(html, CORP_CARD_SHEET_PAGE_CSS); runPrintExportHook(); };
+  portraitBtn.onclick = () => { openPrintWindow(html, null, 'sheet'); runPrintExportHook(); };
   pdfFilenameOverride = `법인카드_${card.label||card.cardNumber}_${month}_${isoDate(new Date())}`;
   printExportHook = onExported || null;
 }
@@ -20083,7 +20083,7 @@ function openPrestigeUsageDocPrint(rows, card){
     if(document.activeElement && document.activeElement.blur) document.activeElement.blur();
     // 미리보기에서 고친 값 그대로 인쇄한다.
     const out = [...sheet.querySelectorAll('.prestige-usage-doc')].map(p=>{ const c = p.cloneNode(true); c.querySelectorAll('[contenteditable]').forEach(el=>el.removeAttribute('contenteditable')); return c.outerHTML; }).join('');
-    openPrintWindow(out, 'size:A4 portrait; margin:12mm;');
+    openPrintWindow(out, null, 'fit');
   };
   document.getElementById('printLandscapeBtn').style.display = 'none';
   pdfFilenameOverride = `품위유지비_사용내역서_${card.label||card.cardNumber}_${isoDate(new Date())}`;
@@ -25401,7 +25401,40 @@ async function savePdf(){
   }
 }
 
-function openPrintWindow(contentHtml, pageCss){
+// 법인카드 서류는 브라우저가 종이 위아래에 찍는 문구(날짜·시각·제목·주소·쪽번호) 없이 "PDF로 저장"과 같은 모양으로 인쇄한다.
+// 그 문구는 @page 여백 자리에 찍히므로 @page 여백을 0으로 하고, 여백은 장마다 씌운 A4 상자(.paper-page)의 안쪽 여백으로 준다.
+//  fit   : 화면에 짠 한 장을 통째로 줄여 여백 10mm 안에 넣는다(savePdf와 같은 셈). 사용내역서·품위유지비.
+//  sheet : 문서가 이미 종이 폭의 %로 맞춰져 있어 여백(위아래 10mm, 좌우 5mm)만 준다. 관리대장.
+const PAPER_PRINT_CSS = `
+  .paper-page > .doc-page{ max-width:none; }
+  @page{ size:A4 portrait; margin:0; }
+  @media print{
+    html, body{ margin:0 !important; padding:0 !important; }
+    .print-sheet{ display:block !important; width:auto !important; }
+    .paper-page{ position:relative; box-sizing:border-box; width:210mm; height:296.8mm; padding:10mm; overflow:hidden; break-inside:avoid; }
+    .paper-page.sheet{ padding:10mm 5mm; }
+    .paper-page:not(:last-child){ break-after:page; page-break-after:always; }
+    .paper-page > .doc-page{ page:auto !important; break-after:auto !important; page-break-after:auto !important; }
+    .paper-page.fit > .doc-page{ zoom:var(--paperS,0.8) !important; margin:0 auto !important; }
+  }`;
+function wrapPaperPages(doc, mode){
+  const mm = 96 / 25.4, availW = 190 * mm, availH = 277 * mm;
+  doc.querySelectorAll('.doc-page').forEach(el=>{
+    let box = el.parentElement;
+    if(!box.classList.contains('paper-page')){
+      box = doc.createElement('div');
+      box.className = 'paper-page ' + mode;
+      el.replaceWith(box);
+      box.appendChild(el);
+    }
+    if(mode !== 'fit') return;
+    const w = el.offsetWidth, h = el.offsetHeight;
+    if(!w || !h) return;
+    const s = Math.min(availW / w, availH / h) * 0.998;   // 반올림으로 넘치지 않게 아주 조금 여유
+    box.style.setProperty('--paperS', s.toFixed(5));
+  });
+}
+function openPrintWindow(contentHtml, pageCss, paperMode){
   const styleText = [...document.querySelectorAll('style')].map(s=>s.textContent).join('\n');
   const fontLinks = [...document.querySelectorAll('link[href*="fonts.googleapis.com"]')].map(l=>l.outerHTML).join('');
 
@@ -25423,12 +25456,14 @@ function openPrintWindow(contentHtml, pageCss){
         // 없는 빈 페이지가 하나 더 인쇄되는 원인이 됐다. 실제 인쇄(@media
         // print)에서는 0으로 되돌린다 — 페이지 사이 간격은 @page의 margin이
         // 이미 담당한다.
-        '<style>' + styleText + ' body{background:#fff;padding:20px;} .doc-page{box-shadow:none;margin:0 auto 24px;} @media print{ body{padding:0;} .doc-page{margin:0 auto;} } @page{ ' + pageCss + ' }</style>' +
+        '<style>' + styleText + ' body{background:#fff;padding:20px;} .doc-page{box-shadow:none;margin:0 auto 24px;} @media print{ body{padding:0;} .doc-page{margin:0 auto;} } ' + (paperMode ? PAPER_PRINT_CSS : '@page{ ' + pageCss + ' }') + '</style>' +
         '</head><body><div class="print-sheet">' + contentHtml + '</div></body></html>'
       );
       printWindow.document.close();
+      if(paperMode) wrapPaperPages(printWindow.document, paperMode);
       let printed = false;
-      const triggerPrint = () => { if(printed) return; printed = true; try{ printWindow.focus(); printWindow.print(); }catch(e){} };
+      // 글꼴이 다 들어온 뒤의 크기로 한 번 더 맞추고 인쇄한다.
+      const triggerPrint = () => { if(printed) return; printed = true; try{ if(paperMode) wrapPaperPages(printWindow.document, paperMode); }catch(e){} try{ printWindow.focus(); printWindow.print(); }catch(e){} };
       // Wait for the web fonts to actually finish loading before printing —
       // otherwise the print renders with a fallback system font whose sizing
       // and letter-spacing differ from the on-screen preview.
