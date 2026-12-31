@@ -17460,7 +17460,10 @@ async function readCorpCardSheetLayout(buffer, monthName){
   let sheetEl = sheets.find(el => el.getAttribute('name') === monthName);
   if(!sheetEl){
     const targetNum = monthNumFromLabel(monthName);
-    const monthSheets = sheets.map(el=>({ el, num: monthNumFromLabel(el.getAttribute('name')) })).filter(x=>x.num!=null);
+    const allMonthSheets = sheets.map(el=>({ el, num: monthNumFromLabel(el.getAttribute('name')) })).filter(x=>x.num!=null);
+    // "08 월 보고용" 탭은 칸 구성이 달라서(7칸) 빌려 쓰면 제목과 내용이 어긋난다. 보통 월 시트가 하나라도 있으면 그중에서만 고른다.
+    const plainMonthSheets = allMonthSheets.filter(x=>!/보고용/.test(x.el.getAttribute('name')||''));
+    const monthSheets = plainMonthSheets.length ? plainMonthSheets : allMonthSheets;
     sheetEl = (monthSheets.filter(x=>x.num<targetNum).sort((a,b)=>b.num-a.num)[0]
             || monthSheets.sort((a,b)=>a.num-b.num)[0] || {}).el;
   }
