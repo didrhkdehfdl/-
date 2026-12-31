@@ -1031,6 +1031,64 @@ function matchModuleModel(v){
     || PERF_MODULE_MODELS.filter(m=>norm(m).length>=6 && n.includes(norm(m))).sort((x,y)=>norm(y).length-norm(x).length)[0];
   return hit || s;
 }
+// ---- 한 칸에 모듈 두 가지가 적힌 행(예: 모델명 "현대HiC-T640OJ⏎현대HiS-T500NR-ESB", 수량 "20⏎6") ---- (2026-12-31)
+// 예전에는 모델명을 이름이 긴 쪽 하나로 줄이고, 수량은 줄바꿈을 지워 206장으로 읽었다. 이제 첫째는 moduleModel/moduleQty,
+// 둘째는 module2Model/module2Qty 로 나눠 받는다.
+function moduleWattOf(name){
+  const m = moduleMaster.find(x=>x.modelCode===name);
+  if(m && Number(m.watt)) return Number(m.watt);
+  const mm = String(name||'').match(/(?:^|\D)([3-7]\d\d)(?!\d)/);
+  return mm ? Number(mm[1]) : 0;
+}
+function splitModuleCells(modelCell, qtyCell, capacity){
+  const text = String(modelCell==null ? '' : modelCell).trim();
+  const qtyText = String(qtyCell==null ? '' : qtyCell).trim();
+  const qtys = qtyText.split(/\r?\n/).map(parseExcelNumber).filter(n=>n>0);
+  const total = qtys.reduce((a,b)=>a+b, 0);
+  // 줄바꿈, 또는 "* 20장" 바로 뒤의 쉼표·슬래시·더하기에서 나눈다(모델명 속의 '/'는 그대로).
+  const lines = text.replace(/([*xX×]\s*\d+\s*[장매])\s*[,/+&·]\s*(?=\S)/g, '$1\n').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+  const single = { moduleModel: matchModuleModel(text), moduleQty: total, module2Model:'', module2Qty:0 };
+  if(lines.length !== 2) return single;
+  const parts = lines.map(l=>{
+    const q = l.match(/[*xX×]\s*(\d+)\s*[장매]/);
+    const name = matchModuleModel(l.replace(/\s*[*xX×]\s*\d+\s*[장매].*$/, ''));
+    return { name, watt: moduleWattOf(name), qty: q ? Number(q[1]) : 0 };
+  });
+  if(!parts[0].watt || !parts[1].watt) return single;   // 이름 하나가 줄만 바뀐 것
+  if(qtys.length === 2){ parts[0].qty = qtys[0]; parts[1].qty = qtys[1]; }
+  else if(!(parts[0].qty && parts[1].qty)){
+    // 수량이 합계 하나로만 적혀 있으면(예: 11장, 6.2kW) 설치용량으로 각각 몇 장인지 푼다. 못 풀면 합계를 첫째에 둔다.
+    const kw = parseFloat(capacity)||0, d = parts[0].watt - parts[1].watt;
+    const a = d ? (kw*1000 - parts[1].watt*total) / d : NaN;
+    const ok = kw && Math.abs(a - Math.round(a)) < 0.05 && Math.round(a) > 0 && Math.round(a) < total;
+    parts[0].qty = ok ? Math.round(a) : total;
+    parts[1].qty = ok ? total - Math.round(a) : 0;
+  }
+  return { moduleModel: parts[0].name, moduleQty: parts[0].qty, module2Model: parts[1].name, module2Qty: parts[1].qty };
+}
+// 엑셀 한 칸에 적을 모양으로 되돌린다.
+function moduleModelCellText(o){ return o.module2Model ? `${o.moduleModel||''}\n${o.module2Model}` : (o.moduleModel||''); }
+function moduleQtyCellText(o){ return o.module2Model && Number(o.module2Qty) ? `${Number(o.moduleQty)||0}\n${Number(o.module2Qty)}` : (Number(o.moduleQty)||0); }
+// 모듈 두 가지인 건을 모듈마다 나눈다 — [{ m, qty, kw, attached, base, split }]. 한 가지면 null, 셈할 수 없으면 [].
+// 부착형 여부는 그 모듈의 와트가 적힌 줄을 먼저 보고, 없으면 시공형태 전체를 본다("640-부착형 ⏎ 500NR-가변형").
+function modulePartsOf(o){
+  if(!o || !o.module2Model) return null;
+  const st = String(o.structureType||'');
+  const parts = [[o.moduleModel, o.moduleQty], [o.module2Model, o.module2Qty]].map(([code, q])=>{
+    const m = moduleMaster.find(x=>x.modelCode===code), qty = Math.round(Number(q)||0);
+    if(!m || !Number(m.watt) || qty < 1) return null;
+    const own = st.split('\n').filter(l=>new RegExp('(^|\\D)'+m.watt+'(?!\\d)').test(l) && /부착형|가변형|슬라브/.test(l)).join('\n');
+    const attached = /부착형/.test(own || st);
+    const kw = Math.round(m.watt*qty)/1000, baseKw = Number(m.baseKw)||3;
+    const price = attached ? moduleDepositAttached(m) : (Number(m.depositSlab)||0);
+    const split = moduleDepositSplit(m, price, kw, qty);
+    return { m, qty, kw, attached, split, base: split ? split.base : Math.round(price * (kw / baseKw)) };
+  });
+  if(parts.includes(null)) return [];
+  const cap = Number(o.capacityKw) || parseFloat(o.capacity) || 0;
+  if(cap && Math.abs(parts[0].kw + parts[1].kw - cap) > 0.06) return [];   // 장수와 설치용량이 안 맞으면 셈하지 않는다
+  return parts;
+}
 async function loadModuleMaster(){
   try{
     const value = await loadFileFromStorage(MODULE_MASTER_KEY);
@@ -1139,9 +1197,20 @@ function updateNoteBusinessLine(rec){
 // 설비용량에 맞춘 문구로 다시 만든다 — 단가표는 3kw 기준인데 회사입금가는
 // 용량에 비례해 잡히므로(6kw면 2배), 그대로 베끼면 "6kw인데 3kw 기준 금액"이
 // 비고에 적히게 된다.
+function recHasModuleParts(rec, idx){
+  return Array.isArray(rec.moduleParts) && rec.moduleParts.length === 2 && rec.moduleParts[0].idx === idx && rec.moduleParts.every(x=>MODULE_NOTE_SOURCE[x.idx]);
+}
 function moduleNoteTextForRecord(idx, rec){
   const src = MODULE_NOTE_SOURCE[idx];
   if(!src) return MODULE_NOTE_OPTIONS[idx].replace('VAT별도','vat별도');
+  if(recHasModuleParts(rec, idx)){
+    // 모듈 두 가지: 표준가 합계와 같으면 모듈마다 금액을, 협의가면 묶어서 한 금액을 적는다.
+    const act = Math.abs(Number(rec.companyPrice)||0), sum = rec.moduleParts.reduce((a,x)=>a+x.price, 0);
+    const one = x => moduleNoteLineWithPrice(MODULE_NOTE_SOURCE[x.idx].module, MODULE_NOTE_SOURCE[x.idx].mount, x.kw, x.price);
+    const t = (!act || Math.abs(act - sum) < 1) ? rec.moduleParts.map(one).join(', ')
+      : `${rec.moduleParts.map(x=>one(x).split(':')[0]).join(' + ')}: ${wonOrManwon(act)}(VAT별도)`;
+    return t.replace(/VAT별도/g,'vat별도');
+  }
   const kw = parseFloat(rec.capacity)||0;
   // 금액은 이 건에 실제로 잡힌 회사입금가를 그대로 쓴다 — 용량으로 다시 계산하면
   // 손으로 협의가를 넣은 건에서 비고 문구와 실제 금액이 어긋난다.
@@ -1157,6 +1226,7 @@ function moduleNoteTextForRecord(idx, rec){
 function moduleDepositPriceForRecord(idx, rec){
   const src = MODULE_NOTE_SOURCE[idx];
   if(!src) return MODULE_OPTION_PRICES[idx] || 0;
+  if(recHasModuleParts(rec, idx)) return rec.moduleParts.reduce((a,x)=>a+x.price, 0);
   const base = src.mount==='attached' ? moduleDepositAttached(src.module) : (Number(src.module.depositSlab)||0);
   const baseKw = Number(src.module.baseKw) || 3;
   const kw = parseFloat(rec.capacity)||0;
@@ -1482,7 +1552,7 @@ function applyProfitListFieldChange(p, col, inputEl){
     if(prices){ p.inverterBuy = prices.buy; p.inverterSell = prices.sell; }
   }
   if(pfield === 'moduleModel' || pfield === 'structureNote'){
-    const price = computePerfCompanyPrice({ moduleModel: p.moduleModel, structureType: p.structureNote, capacityKw: p.capacityKw });
+    const price = computePerfCompanyPrice({ moduleModel: p.moduleModel, structureType: p.structureNote, capacityKw: p.capacityKw, ...(p.module2Model ? { moduleQty: p.moduleQty, module2Model: p.module2Model, module2Qty: p.module2Qty } : {}) });
     if(price !== null) p.depositPrice = price;
   }
   if(pfield === 'structureNote') applyAttachedStructurePricing(p);
@@ -1521,7 +1591,7 @@ function computeProfitListRowValues(p, index){
     moduleQty: Number(p.moduleQty)||0,
     moduleBuy: Number(p.moduleBuy)||0,
     moduleSell: Number(p.moduleSell)||0,
-    moduleAmount: r.moduleAmount,
+    moduleAmount: r.moduleAmount + r.module2Amount,
     inverterModel: p.inverterModel||'',
     inverterQty: Number(p.inverterQty)||0,
     inverterBuy: Number(p.inverterBuy)||0,
@@ -5282,7 +5352,8 @@ async function renderProfitListMain(){
         if(col.edit==='select'){
           inputHtml = `<select class="plist-f" data-id="${p.id}" data-key="${col.key}" style="${plistInputStyle}">${col.options.map(o=>`<option value="${escapeHtml(o)}" ${String(val)===o?'selected':''}>${escapeHtml(o)}</option>`).join('')}</select>`;
         } else if(col.edit==='moduleSelect'){
-          inputHtml = `<select class="plist-f" data-id="${p.id}" data-key="${col.key}" style="${plistInputStyle}"><option value="">선택 안 함</option>${PERF_MODULE_MODELS.map(m=>`<option value="${escapeHtml(m)}" ${val===m?'selected':''}>${escapeHtml(m)}</option>`).join('')}</select>`;
+          inputHtml = `<select class="plist-f" data-id="${p.id}" data-key="${col.key}" style="${plistInputStyle}"><option value="">선택 안 함</option>${PERF_MODULE_MODELS.map(m=>`<option value="${escapeHtml(m)}" ${val===m?'selected':''}>${escapeHtml(m)}</option>`).join('')}</select>` +
+            (p.module2Model ? `<div title="판매총액에는 두 모듈이 모두 들어 있습니다." style="font-size:10px; color:var(--muted); margin-top:2px;">+ ${escapeHtml(p.module2Model)} ${Number(p.module2Qty)||0}장</div>` : '');
         } else if(col.edit==='money'){
           inputHtml = `<input type="text" inputmode="numeric" class="plist-f" data-id="${p.id}" data-key="${col.key}" value="${val?Number(val).toLocaleString('ko-KR'):''}" style="${plistInputStyle} text-align:right;">`;
         } else if(col.edit==='number'){
@@ -5875,7 +5946,7 @@ function profitLedgerCellsFor(profitCase, salesMatch){
     E: profitCase.constructionDate ? isoDate(new Date(profitCase.constructionDate)) : '',
     F: '#N/A', G: lv.corp, H: lv.agentName, I: 'X', J: profitCase.teamName || '',
     K: Number(profitCase.capacityKw)||0, L: Math.round((Number(profitCase.totalBusinessCost)||0)*1.1), O: '사무실',
-    P: lv.moduleModel, Q: Number(profitCase.moduleQty)||0, R: lv.moduleBuy, S: lv.moduleSell,
+    P: lv.moduleModel, Q: lv.moduleQty, R: lv.moduleBuy, S: lv.moduleSell,
     U: profitCase.inverterModel || '', V: Number(profitCase.inverterQty)||0, W: Number(profitCase.inverterBuy)||0, X: Number(profitCase.inverterSell)||0,
     Z: profitCase.structureNote || '', AA: eff.effStructureQty, AB: eff.effStructureBuy, AC: (Number(profitCase.structureSell)||Number(profitCase.structureBuy)) ? structureSell : eff.effStructureSell,
     AE: Number(profitCase.etcMaterial)||0, AG: Number(profitCase.structureReviewCost)||0, AH: Number(profitCase.designSupervisionCost)||0,
@@ -6310,6 +6381,7 @@ async function syncProfitCasesFromLedgerFile(force){
         const caseCells = {}; profitLedgerCellsFor(p, findMatchingSalesRecord(p.customer)).forEach(c => { caseCells[c.col] = c; });
         const fields = [];
         changedCols.forEach(([col, field, type]) => {
+          if(p.module2Model && (field === 'moduleModel' || field === 'moduleQty')) return;   // 모듈 두 가지는 한 칸에 합쳐 적혀 있어 되읽지 않는다
           const cc = caseCells[col];
           if(cc && normLedgerVal(cc.value, type) === now[col]) return;   // 이미 앱과 같은 값
           const raw = now[col];
@@ -6419,7 +6491,22 @@ function resolveProfitLedgerValues(profitCase, rec, salesCase){
   // 기안지에서 가져올 땐 비고 전체가 아니라 "추가비 : …" 줄만 쓴다 — 예전에는
   // 여러 줄짜리 비고 전체가 정산데이터의 비고 한 칸에 통째로 들어갔다.
   const salesDeductionNote = profitCase.salesDeductionNote || salesRecordExtraNoteText(rec) || (perfRow && perfRow.extraNote) || (perfRow && perfRow.note) || '';
-  return { corp, agentName, moduleModel, moduleBuy, moduleSell, moduleBuyFormula, moduleSellFormula, companyPrice, salesDeduction, salesDeductionNote };
+  const out = { corp, agentName, moduleModel, moduleQty: Number(profitCase.moduleQty)||0, moduleBuy, moduleSell, moduleBuyFormula, moduleSellFormula, companyPrice, salesDeduction, salesDeductionNote };
+  // 모듈 두 가지: 정산데이터에는 모듈 칸이 하나뿐이라 모델명은 두 줄, 수량은 합계, 단가는 장수로 나눈 평균 수식으로 적는다
+  // (판매총액 = 수량 × 판매단가 수식이 두 모듈을 더한 금액과 같아진다).
+  const q1 = out.moduleQty, q2 = Number(profitCase.module2Qty)||0;
+  if(profitCase.module2Model && q1 > 0 && q2 > 0){
+    const m2 = moduleMaster.find(m=>m.modelCode===profitCase.module2Model), w2 = m2 ? Number(m2.watt)||0 : 0;
+    const unit2 = price => { const pw = w2 ? Math.round(price / w2 * 1000) / 1000 : 0; return pw && Math.abs(pw * w2 - price) < 0.5 ? `${pw}*${w2}` : String(price); };
+    const buy2 = Number(profitCase.module2Buy)||0, sell2 = Number(profitCase.module2Sell)||0, q = q1 + q2;
+    out.moduleModel = `${moduleModel}\n${profitCase.module2Model}`;
+    out.moduleQty = q;
+    out.moduleBuy = (moduleBuy*q1 + buy2*q2) / q;
+    out.moduleSell = (moduleSell*q1 + sell2*q2) / q;
+    out.moduleBuyFormula = `(${moduleBuyFormula || moduleBuy}*${q1}+${unit2(buy2)}*${q2})/${q}`;
+    out.moduleSellFormula = `(${moduleSellFormula || moduleSell}*${q1}+${unit2(sell2)}*${q2})/${q}`;
+  }
+  return out;
 }
 async function writeProfitCaseToLedger(masterArrayBuffer, profitCase, salesMatch){
   await loadJSZipLib();
@@ -6588,7 +6675,7 @@ async function writeProfitCaseToLedger(masterArrayBuffer, profitCase, salesMatch
     L: Math.round((Number(profitCase.totalBusinessCost)||0)*1.1),
     O: '사무실',
     P: lv.moduleModel,
-    Q: Number(profitCase.moduleQty)||0,
+    Q: lv.moduleQty,
     R: lv.moduleBuy,
     S: lv.moduleSell,
     U: profitCase.inverterModel || '',
@@ -6844,7 +6931,7 @@ async function writeProfitCasesToLedger(masterArrayBuffer, items){
       L: Math.round((Number(profitCase.totalBusinessCost)||0)*1.1),
       O: '사무실',
       P: lv.moduleModel,
-      Q: Number(profitCase.moduleQty)||0,
+      Q: lv.moduleQty,
       R: lv.moduleBuy,
       S: lv.moduleSell,
       U: profitCase.inverterModel || '',
@@ -7143,7 +7230,7 @@ function renderProfitMain(){
       || 0;
     if(agreedPrice) p.depositPrice = agreedPrice;
     else {
-      const price = computePerfCompanyPrice({ moduleModel: p.moduleModel, structureType: p.structureNote, capacityKw: p.capacityKw });
+      const price = computePerfCompanyPrice({ moduleModel: p.moduleModel, structureType: p.structureNote, capacityKw: p.capacityKw, ...(p.module2Model ? { moduleQty: p.moduleQty, module2Model: p.module2Model, module2Qty: p.module2Qty } : {}) });
       if(price !== null) p.depositPrice = price;
     }
     p.constructionCost = computeConstructionCost(p.capacityKw);
@@ -7197,7 +7284,7 @@ function renderProfitMain(){
         }
       }
       if(key === 'moduleModel' || key === 'structureNote'){
-        const price = computePerfCompanyPrice({ moduleModel: p.moduleModel, structureType: p.structureNote, capacityKw: p.capacityKw });
+        const price = computePerfCompanyPrice({ moduleModel: p.moduleModel, structureType: p.structureNote, capacityKw: p.capacityKw, ...(p.module2Model ? { moduleQty: p.moduleQty, module2Model: p.module2Model, module2Qty: p.module2Qty } : {}) });
         if(price !== null) p.depositPrice = price;
       }
       if(key === 'structureNote'){
@@ -21742,6 +21829,8 @@ const debouncedSaveInverterMaster = debounce(()=>{
 // 입금가도 같은 배수로 늘어나야 한다. row에 capacityKw(이윤정산 건) 또는
 // capacity(실적리스트 행, 문자열) 중 있는 값을 읽어서 비례 계산한다.
 function computePerfCompanyPrice(row){
+  const two = modulePartsOf(row);
+  if(two) return two.length ? two[0].base + two[1].base : null;   // 두 가지면 모듈마다 셈해 더한다. 못 셈하면 틀린 금액 대신 비워 둔다
   const m = moduleMaster.find(x=>x.modelCode===row.moduleModel);
   if(!m) return null;
   const isAttached = /부착형/.test(row.structureType||'');
@@ -21762,7 +21851,32 @@ function computePerfCompanyPrice(row){
 // 추가비내역에는 한 줄씩 적는다(아래 AUTO_EXTRA_NOTE_RE 모양) — 다시 계산할 때 이 줄들의 금액만큼 빼고 새로 넣는다.
 const AUTO_EXTRA_NOTE_RE = /^(모듈 \d+장 추가|인버터 .+ \d+대 추가|시공비 추가\([\d.]+kw\)|안전이행비 차이) (-?[\d,]+)원$/;
 function safetyFeeForKw(kw){ return kw >= 4 ? 150000 : 70000; }
+// 모듈 두 가지일 때: 모듈마다 남는 장수를 따로 세고, 인버터·시공비는 묶음을 더해 본다.
+function perfAutoExtraTwo(row, two){
+  if(!two.length) return null;
+  const r3 = x => Math.round(x * 1000) / 1000, won = x => `${Number(x).toLocaleString('ko-KR')}원`;
+  const parts = [], notes = []; let total = 0, bundles = 0, remKw = 0;
+  for(const x of two){
+    const per = Math.round((Number(x.m.baseKw)||3) * 1000 / x.m.watt);
+    if(per < 1 || Math.abs(per * x.m.watt - (Number(x.m.baseKw)||3) * 1000) > 1) return null;
+    if(x.qty < per) return null;   // 한 묶음이 안 되는 모듈은 용량 비례로 이미 입금가에 들어감
+    bundles += Math.floor(x.qty / per);
+    if(!x.split) continue;
+    const pw = Number(x.m.materialSellPerWatt)||0, amt = x.split.extra;
+    parts.push(`${x.m.watt}*${pw}*${x.split.rem}`); notes.push(`모듈 ${x.split.rem}장 추가 ${won(amt)}`); total += amt;
+    remKw = r3(remKw + x.m.watt * x.split.rem / 1000);
+  }
+  const invQty = Math.round(Number(row.inverterQty)||0);
+  if(row.inverterModel && invQty > bundles){
+    const ip = inverterPriceFor(row.inverterModel), sell = ip ? Number(ip.sell)||0 : 0, k = invQty - bundles;
+    if(sell){ parts.push(k > 1 ? `${sell}*${k}` : String(sell)); notes.push(`인버터 ${row.inverterModel} ${k}대 추가 ${won(sell*k)}`); total += sell * k; }
+  }
+  if(remKw){ const c = Math.round(remKw * 200000); parts.push(`${remKw}*200000`); notes.push(`시공비 추가(${remKw}kw) ${won(c)}`); total += c; }   // 두 묶음이면 늘 4kW 이상이라 안전이행비 차이는 없음
+  return parts.length ? { total, group: parts.join('+'), notes } : null;
+}
 function perfAutoExtra(row){
+  const two = modulePartsOf(row);
+  if(two) return perfAutoExtraTwo(row, two);
   const m = moduleMaster.find(x=>x.modelCode===row.moduleModel);
   if(!m) return null;
   const capacityKw = Number(row.capacityKw) || parseFloat(row.capacity) || 0;
@@ -21846,6 +21960,8 @@ function perfNumericDisplayValue(row, field){
 function perfCellHtml(r, field, type){
   const v = r[field];
   if(type === 'module'){
+    const second = field === 'moduleModel' && r.module2Model
+      ? `<div title="엑셀 한 칸에 모듈 두 가지가 적혀 있습니다. 모듈수량 칸의 숫자는 첫째 모듈의 장수입니다." style="font-size:10.5px; color:var(--muted); margin-top:3px;">+ ${escapeHtml(r.module2Model)} ${Number(r.module2Qty)||'?'}장</div>` : '';
     // 목록 모델명과 표기만 다른 값은 목록 모델명으로 맞추고, 목록에 없는 모델명은 "선택 안 함"으로
     // 가려지지 않게 파일에 적힌 그대로 보여준다(빨간 글씨 — 모듈단가 관리에 없는 모델).
     const mv = matchModuleModel(v);
@@ -21855,7 +21971,7 @@ function perfCellHtml(r, field, type){
       <option value="">선택 안 함</option>
       ${unknown ? `<option value="${escapeHtml(mv)}" selected>${escapeHtml(mv)} (목록에 없음)</option>` : ''}
       ${PERF_MODULE_MODELS.map(label=>`<option value="${escapeHtml(label)}" ${mv===label?'selected':''}>${escapeHtml(label)}</option>`).join('')}
-    </select>`;
+    </select>${second}`;
   }
   if(type === 'inverter'){
     // 인버터 단가 관리(모듈 단가 관리 탭)에 등록된 모델에서 고른다. 표기만 다른 값(띄어쓰기·대소문자·표시명)은
@@ -22239,7 +22355,9 @@ async function checkImportFileChanged(force){
     await checkExcelHelper();
     if(!excelHelperRunning || excelHelperVersion < 15) return;
     const m = await importFileStat();
-    if(!m || m === link.lastMtime) return;
+    // 모듈 두 가지를 나눠 받기 전(2026-12-31 이전)에 읽어 둔 목록이면, 파일이 그대로여도 한 번 다시 읽는다.
+    const oldRows = (importState.rows||[]).length > 0 && !importState.rows.some(r=>'module2Model' in r);
+    if(!m || (m === link.lastMtime && !oldRows)) return;
     await loadImportFromLinkedExcel({ quiet:true });
     const cur = getLinkedFile(IMPORT_LINK_KEY);
     if(cur) setLinkedFile(IMPORT_LINK_KEY, { ...cur, lastMtime: m });
@@ -22368,8 +22486,7 @@ function parseImportSheet(sheetName){
         address: String(get('address')||''),
         capacity: get('capacity') || '',
         totalAmount: parseExcelNumber(get('totalAmount')),
-        moduleModel: matchModuleModel(get('moduleModel')),
-        moduleQty: parseExcelNumber(get('moduleQty')),
+        ...splitModuleCells(get('moduleModel'), get('moduleQty'), get('capacity')),   // moduleModel·moduleQty (+ 두 가지면 module2Model·module2Qty)
         inverterModel: matchInverterModel(get('inverterModel')),
         inverterQty: parseExcelNumber(get('inverterQty')),
         team: String(get('team')||''),
@@ -22433,6 +22550,7 @@ function buildSalesRecordFromRow(row, defaultCorp){
     })(),
     inverter: row.inverterModel ? `${row.inverterModel}${row.inverterQty ? '*'+row.inverterQty : ''}` : rec.inverter,
     module: row.moduleModel || rec.module,
+    module2: row.module2Model || rec.module2,
     deposit: row.deposit || row.totalAmount || 0,
     depositParts: row.depositParts,
     companyPrice: (() => {
@@ -22461,6 +22579,9 @@ function buildSalesRecordFromRow(row, defaultCorp){
   const noteIdx = findPerfModuleNoteIndex(row);
   if(noteIdx >= 0){
     rec.usedModuleNoteIndex = noteIdx; // read by createSalesCaseFromRows to sync the case-level checklist
+    const two = modulePartsOf(row);
+    if(two && two.length) rec.moduleParts = two.map(x=>({ idx: PERF_MODULE_TO_NOTE_INDEX[x.m.modelCode][x.attached ? 'attached' : 'slab'], kw: x.kw, price: x.base }));
+    if(rec.moduleParts) rec.usedModuleNoteIndex = rec.moduleParts[0].idx;
     // 회사입금가가 채워져 있어도, 그 값이 이 모듈의 표준 단가와 같다면(단지
     // 원본 시트에 값이 이미 적혀 있었을 뿐 실제로는 표준가인 경우) 입금가
     // 문구를 그대로 써준다 — 표준가와 다른, 진짜 수동 협의가는 여전히 건너뛴다.
@@ -22470,7 +22591,7 @@ function buildSalesRecordFromRow(row, defaultCorp){
     // → 이제는 표준가와 달라도 항상 쓴다: 입금가 문구의 금액은 이 건에 실제로 잡힌 회사입금가를 그대로 쓰므로
     //   (moduleNoteTextForRecord) 문구와 금액이 어긋나지 않는다. 표준가와 다를 때만 건너뛰었더니
     //   단가를 바꿔 넣은 건(예: 김종백 640 12장 = 580만원 + 640*270*2)은 입금가 줄이 아예 빠졌다.
-    updateNoteModuleLineByIndex(rec, noteIdx);
+    updateNoteModuleLineByIndex(rec, rec.usedModuleNoteIndex);
   }
   if(extraNoteText){
     // 추가비내역 can itself span several lines (e.g. "전선추가비 5만원\n구조물 추가비 60만원") —
@@ -22499,6 +22620,7 @@ function computeFinalSalesCost(customerDeposit, companyPrice, extra){
 function buildProfitCaseFromRow(row){
   const p = newProfitCase();
   const modulePrices = PROFIT_MODULE_PRICES[row.moduleModel];
+  const module2Prices = row.module2Model ? PROFIT_MODULE_PRICES[row.module2Model] : null;
   const inverterPrices = inverterPriceFor(row.inverterModel);
   // 영업비 공제(공제금·비고)는 영업비 정산 기안지에 적힌 값을 최우선으로 쓰고,
   // 연결된 기안지가 없을 때만 실적리스트의 추가비를 쓴다.
@@ -22521,6 +22643,11 @@ function buildProfitCaseFromRow(row){
     moduleQty: row.moduleQty || 0,
     moduleBuy: modulePrices ? modulePrices.buy : 0,
     moduleSell: modulePrices ? modulePrices.sell : 0,
+    module2Model: row.module2Model || '',
+    module2Qty: row.module2Model ? Number(row.module2Qty)||0 : 0,
+    module2Buy: module2Prices ? module2Prices.buy : 0,
+    module2Sell: module2Prices ? module2Prices.sell : 0,
+    module2FromRow: !!row.module2Model,
     inverterModel: row.inverterModel,
     inverterQty: row.inverterQty || 0,
     inverterBuy: inverterPrices ? inverterPrices.buy : 0,
@@ -22555,13 +22682,16 @@ function buildProfitCaseFromRow(row){
 // 채우는 값만 넣는다(newRecord/newProfitCase의 나머지 기본값, 특히
 // draftDate처럼 "지금 시각" 기준으로 매번 새로 계산되는 값은 절대 포함하지
 // 않는다 — 안 그러면 다시 동기화할 때마다 엉뚱하게 덮어써진다).
-const SALES_ROW_SYNCED_FIELDS = ['depositParts','date','contractDate','depositDate','customer','address','team','structureType','capacity','inverter','module','deposit','companyPrice','extra','note','corp'];
-const PROFIT_ROW_SYNCED_FIELDS = ['customer','corp','inspectionCert','constructionDate','capacityKw','agentName','teamName','totalBusinessCost','depositPrice','moduleModel','moduleQty','moduleBuy','moduleSell','inverterModel','inverterQty','inverterBuy','inverterSell','structureNote','structureBuy','structureSell','structureQty','customerDeposit','salesCost','salesDeduction','salesDeductionNote','constructionCost'];
+const SALES_ROW_SYNCED_FIELDS = ['depositParts','date','contractDate','depositDate','customer','address','team','structureType','capacity','inverter','module','module2','moduleParts','deposit','companyPrice','extra','note','corp'];
+const PROFIT_ROW_SYNCED_FIELDS = ['customer','corp','inspectionCert','constructionDate','capacityKw','agentName','teamName','totalBusinessCost','depositPrice','moduleModel','moduleQty','moduleBuy','moduleSell','module2Model','module2Qty','module2Buy','module2Sell','inverterModel','inverterQty','inverterBuy','inverterSell','structureNote','structureBuy','structureSell','structureQty','customerDeposit','salesCost','salesDeduction','salesDeductionNote','constructionCost'];
 // 만들어진 뒤 상세 화면에서 직접 고친 항목(touchedFields)은 절대 덮어쓰지
 // 않는다 — 실적리스트 값이 바뀌어도 사람이 이미 손댄 값은 그대로 둔다.
 function syncSalesRecordFromRow(rec, row){
   const fresh = buildSalesRecordFromRow(row, rec.corp);
   const touched = new Set(rec.touchedFields||[]);
+  // 둘째 모듈: 실적리스트가 한 가지뿐이고 전에 넣어 준 적도 없으면 건에 직접 적은 것이므로 그대로 둔다. 모듈을 직접 고친 건도 그대로.
+  if(touched.has('module') || touched.has('module2')){ touched.add('module2'); touched.add('moduleParts'); }
+  else if(!fresh.module2 && !rec.moduleParts) touched.add('module2');
   let changed = false;
   SALES_ROW_SYNCED_FIELDS.forEach(key=>{
     if(touched.has(key)) return;
@@ -22578,6 +22708,13 @@ function syncProfitCaseFromRow(p, row){
   // 모델을 직접 고쳐 둔 건은 그 모델의 단가도 그대로 둔다(모델과 단가가 서로 안 맞게 섞이지 않게).
   if(touched.has('inverterModel')){ touched.add('inverterBuy'); touched.add('inverterSell'); }
   if(touched.has('moduleModel')){ touched.add('moduleBuy'); touched.add('moduleSell'); }
+  // 모듈 두 가지: 첫째·둘째 가운데 하나라도 직접 고친 건은 모듈 칸을 모두 그대로 둔다(반씩 섞이지 않게).
+  // 실적리스트가 한 가지뿐이고 전에 넣어 준 적도 없으면 둘째 칸은 사람이 적은 것이므로 건드리지 않는다.
+  const MOD2 = ['module2Model','module2Qty','module2Buy','module2Sell'];
+  if(fresh.module2Model || p.module2FromRow){
+    if(['moduleModel','moduleQty','module2Model','module2Qty'].some(k=>touched.has(k))) ['moduleModel','moduleQty','moduleBuy','moduleSell', ...MOD2].forEach(k=>touched.add(k));
+    else p.module2FromRow = !!fresh.module2Model;
+  } else MOD2.forEach(k=>touched.add(k));
   let changed = false;
   PROFIT_ROW_SYNCED_FIELDS.forEach(key=>{
     if(touched.has(key)) return;
@@ -22752,6 +22889,9 @@ async function writeImportOverridesToExcel(opts){
         if(!cols[f]) return;
         const v = r.caseOverrides[f];
         values[f] = { col: cols[f], type: IMPORT_WRITE_TYPES[f] || 'text', value: v==null ? '' : v };
+        // 모듈 두 가지인 행은 한 칸에 두 줄로 적는다 — 첫째만 쓰면 둘째 모듈이 지워진다.
+        if(r.module2Model && f === 'moduleModel') values[f] = { col: cols[f], type:'text', value: moduleModelCellText({ ...r, moduleModel: v }), orig: v };
+        if(r.module2Model && f === 'moduleQty'){ const t = moduleQtyCellText({ ...r, moduleQty: v }); values[f] = { col: cols[f], type: typeof t === 'number' ? 'number' : 'text', value: t, orig: v }; }
         // 추가비에 자동 몫(남는 모듈·인버터·시공비)이 있으면 엑셀 수식 끝의 괄호 묶음만 바꾼다 — 사람이 넣은 앞부분(=500000+480000)은 그대로.
         if(f === 'extra' && typeof r.extraAutoGroup === 'string' && excelHelperVersion >= 71){
           const total = Math.abs(Number(v)||0);
@@ -23346,6 +23486,7 @@ async function createSalesCaseFromRows(rows){
     if(typeof rec.usedModuleNoteIndex === 'number'){
       c.moduleChecks[rec.usedModuleNoteIndex] = true;
     }
+    (rec.moduleParts||[]).forEach(x=>{ c.moduleChecks[x.idx] = true; });
     [rec.module, rec.module2].forEach(label=>{
       const idx = MODULE_OPTION_LABELS.indexOf(label);
       if(idx >= 0) c.moduleChecks[idx] = true;
@@ -23478,7 +23619,7 @@ function renderRecordRows(){
           // 같다면 그건 사람이 넣은 협의가가 아니라 자동으로 계산된 값이므로 새
           // 용량 기준으로 다시 계산해준다. 손으로 넣은 금액은 절대 건드리지 않는다.
           if(f === 'capacity'){
-            const autoBefore = moduleDepositPriceForRecord(modIdx, { capacity: prevCapacity });
+            const autoBefore = moduleDepositPriceForRecord(modIdx, { capacity: prevCapacity, moduleParts: rec.moduleParts });
             if(Math.abs(prevCompanyPrice) === autoBefore){
               rec.companyPrice = -Math.abs(moduleDepositPriceForRecord(modIdx, rec));
               const priceInput = mainRow.querySelector('[data-field="companyPrice"]');
@@ -23513,6 +23654,7 @@ function renderRecordRows(){
           // 회사입금가를 먼저 확정하고 나서 비고를 쓴다 — 입금가 문구의 금액은
           // 이 값을 그대로 가져다 쓰므로, 순서가 반대면 직전 금액이 적힌다.
           rec.usedModuleNoteIndex = idx;
+          delete rec.moduleParts;   // 모듈을 직접 골랐으니 실적리스트의 두 가지 묶음은 더 쓰지 않는다
           rec.companyPrice = -Math.abs(moduleDepositPriceForRecord(idx, rec));
           updateNoteModuleLineByIndex(rec, idx);
           ensureNoteExtraLine(rec);
@@ -25303,6 +25445,8 @@ async function exportPerfListToExcel(){
           const auto = computePerfCompanyPrice(r);
           if(auto) v = auto;
         }
+        if(r.module2Model && field==='moduleModel'){ line.push(moduleModelCellText(r)); return; }
+        if(r.module2Model && field==='moduleQty'){ line.push(moduleQtyCellText(r)); return; }
         line.push(type==='number' ? (Number(v)||0) : (v||''));
       });
       aoa.push(line);
